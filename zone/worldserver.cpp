@@ -78,6 +78,23 @@ WorldServer::~WorldServer() {
 
 void WorldServer::Process()
 {
+	// Servertalk invokes OnConnected before clearing
+	// m_connecting. Defer client registration until
+	// the connection is ready (see also PR #1561).
+	if (m_pending_who_update &&
+	    m_connection &&
+	    m_connection->Handle() &&
+	    Connected()) {
+		m_pending_who_update = false;
+
+		if (is_zone_loaded) {
+			entity_list.UpdateWho(true);
+			LogInfo(
+				"Refreshed client registrations after World reconnect"
+			);
+		}
+	}
+
 	if (!m_reload_queue.empty()) {
 		m_reload_mutex.lock();
 		for (auto it = m_reload_queue.begin(); it != m_reload_queue.end(); ) {
@@ -173,7 +190,7 @@ void WorldServer::OnConnected() {
 
 	if (is_zone_loaded) {
 		SetZoneData(zone->GetZoneID(), zone->GetInstanceID());
-		entity_list.UpdateWho(true);
+		m_pending_who_update = true;
 		SendEmoteMessage(
 			0,
 			0,
@@ -184,6 +201,11 @@ void WorldServer::OnConnected() {
 			).c_str()
 		);
 		zone->GetTimeSync();
+
+		// World may have restarted while this zone and
+		// its guide sessions remained active. Refresh
+		// petition state without releasing checkouts.
+		PetitionList::Instance()->ReadDatabase();
 	}
 	else {
 		SetZoneData(0);
@@ -897,14 +919,28 @@ void WorldServer::HandleMessage(uint16 opcode, const EQ::Net::Packet &p)
 			).c_str()
 		);
 	}
-	case ServerOP_Petition: {
-		std::cout << "Got Server Requested Petition List Refresh" << std::endl;
-		ServerPetitionUpdate_Struct* sus = (ServerPetitionUpdate_Struct*)pack->pBuffer;
-		// this was typoed to = instead of ==, not that it acts any different now though..
-		if (sus->status == 0) PetitionList::Instance()->ReadDatabase();
-		else if (sus->status == 1) PetitionList::Instance()->ReadDatabase(); // Until I fix this to be better....
-		break;
-	}
+        case ServerOP_Petition: {
+            if (pack->size != sizeof(
+                    ServerPetitionUpdate_Struct)) {
+                LogError(
+                    "Invalid ServerOP_Petition size [{}]",
+                    pack->size
+                );
+                break;
+            }
+
+            const auto *update =
+                reinterpret_cast<
+                    const ServerPetitionUpdate_Struct *
+                >(pack->pBuffer);
+
+            if (update->status == 0 ||
+                update->status == 1) {
+                PetitionList::Instance()->ReadDatabase();
+            }
+
+            break;
+        }
 	case ServerOP_RezzPlayer: {
 		RezzPlayer_Struct* srs = (RezzPlayer_Struct*)pack->pBuffer;
 		if (srs->rezzopcode == OP_RezzRequest)
