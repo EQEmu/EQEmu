@@ -4089,8 +4089,15 @@ Mob* Merc::GetOwnerOrSelf() {
 
 bool Merc::Death(Mob* killer_mob, int64 damage, int32 spell, EQ::skills::SkillType attack_skill, KilledByTypes killed_by, bool is_buff_tic)
 {
+	// NPC::Death clears the pet link, so Depop() below would no longer find the pet
+	Mob* pet = GetPet();
+
 	if (!NPC::Death(killer_mob, damage, spell, attack_skill, killed_by, is_buff_tic)) {
 		return false;
+	}
+
+	if (pet) {
+		pet->Depop();
 	}
 
 	Save();
