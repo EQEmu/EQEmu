@@ -78,6 +78,23 @@ WorldServer::~WorldServer() {
 
 void WorldServer::Process()
 {
+	// Servertalk invokes OnConnected before clearing
+	// m_connecting. Defer client registration until
+	// the connection is ready (see also PR #1561).
+	if (m_pending_who_update &&
+	    m_connection &&
+	    m_connection->Handle() &&
+	    Connected()) {
+		m_pending_who_update = false;
+
+		if (is_zone_loaded) {
+			entity_list.UpdateWho(true);
+			LogInfo(
+				"Refreshed client registrations after World reconnect"
+			);
+		}
+	}
+
 	if (!m_reload_queue.empty()) {
 		m_reload_mutex.lock();
 		for (auto it = m_reload_queue.begin(); it != m_reload_queue.end(); ) {
@@ -173,7 +190,7 @@ void WorldServer::OnConnected() {
 
 	if (is_zone_loaded) {
 		SetZoneData(zone->GetZoneID(), zone->GetInstanceID());
-		entity_list.UpdateWho(true);
+		m_pending_who_update = true;
 		SendEmoteMessage(
 			0,
 			0,
@@ -184,6 +201,11 @@ void WorldServer::OnConnected() {
 			).c_str()
 		);
 		zone->GetTimeSync();
+
+		// World may have restarted while this zone and
+		// its guide sessions remained active. Refresh
+		// petition state without releasing checkouts.
+		PetitionList::Instance()->ReadDatabase();
 	}
 	else {
 		SetZoneData(0);

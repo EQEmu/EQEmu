@@ -541,6 +541,16 @@ void Client::CompleteConnect()
 	LoadZoneFlags();
 	LoadAccountFlags();
 
+    // A new zone client session cannot own checkouts
+    // left behind by a previous crashed session.
+    // Reconnecting the zone to World does not call
+    // CompleteConnect().
+    if (Admin() >= AccountStatus::QuestTroupe) {
+        auto* petitions = PetitionList::Instance();
+        petitions->ReadDatabase();
+        petitions->ReleaseCheckouts(GetName());
+    }
+
 	/* Sets GM flag if needed & Sends Petition Queue */
 	UpdateAdmin(false);
 
@@ -12105,6 +12115,10 @@ void Client::HandlePetitionLog(
                 return;
             }
 
+            // Handle_OP_Petition creates petitions with
+            // CharacterID(). The petition ID is therefore
+            // the petitioner's character ID, not the
+            // database row's primary key (dib).
             const auto character =
                 CharacterDataRepository::FindOne(
                     database, pet->GetID()

@@ -65,6 +65,7 @@ public:
 	void ProcessReload(const ServerReload::Request &request);
 private:
 	virtual void OnConnected();
+	bool m_pending_who_update = false;
 
 	std::string m_launchedName;
 	std::string m_launcherName;
