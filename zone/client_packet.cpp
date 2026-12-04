@@ -2024,7 +2024,7 @@ void Client::Handle_OP_AdvLoot(const EQApplicationPacket *app)
 				corpse->AdvancedLootItem(this, request->item_id, request->sequence);
 			}
 			else {
-				SendAdvLootResult(this, AdvLootResultGone, request->sequence); // lets the window drop the request
+				SendAdvLootResult(this, AdvLootResultRefused, request->sequence); // lets the window drop the request
 			}
 			break;
 		}

@@ -46,7 +46,7 @@ enum AdvLootResult : uint16 {
 	AdvLootResultLore    = 3, // client prints 371
 	AdvLootResultNoRoom  = 5, // client prints 372
 	AdvLootResultRefused = 6, // no client handling: frees the request and the row, prints nothing
-	AdvLootResultGone    = 7, // client prints 11318
+	AdvLootResultGone    = 7, // ToB prints 11318 "You cannot loot while dead."; use Refused for a stale row
 };
 
 // Second value of OP_AdvLootSettings; its purpose is not identified, the client is sent this fixed value.
@@ -250,6 +250,8 @@ public:
 	bool HasAdvancedLootItemsFor(Client *c);
 	bool HasAdvancedLootTransaction(uint32 transaction_id);
 	void SendAdvancedLootItems(Client *c);
+	void ResendAdvancedLootItems(Client *c);
+	void AdvancedLootItemGone(Client *c, uint32 item_id, uint32 sequence);
 	void AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence);
 	void AdvancedLeaveItem(Client *c, uint32 item_id);
 	void AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, uint16 quantity, bool leave, const std::string &to_name);

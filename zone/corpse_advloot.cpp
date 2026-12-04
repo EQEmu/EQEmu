@@ -589,10 +589,22 @@ void Corpse::SendAdvancedLootItems(Client *c)
 	}
 }
 
+// the row is stale (looted, given to someone else, or the corpse is no longer this player's). ToB's code for a gone
+// item prints "You cannot loot while dead.", so refuse silently, say what happened, and resend the corpse's rows
+void Corpse::AdvancedLootItemGone(Client *c, uint32 item_id, uint32 sequence)
+{
+	RefuseAdvLootRequest(c, GetID(), item_id, sequence);
+
+	const auto *item = database.GetItem(item_id);
+	c->Message(Chat::Loot, "%s is no longer available to you on %s.", item ? item->Name : "That item", GetCleanName());
+
+	ResendAdvancedLootItems(c);
+}
+
 void Corpse::AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence)
 {
 	if (!IsAdvancedLootFor(c) || m_player_corpse_depop) {
-		SendAdvLootResult(c, AdvLootResultGone, sequence);
+		AdvancedLootItemGone(c, item_id, sequence);
 		return;
 	}
 
@@ -611,7 +623,7 @@ void Corpse::AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence)
 	LootItem *item_data = FindAdvancedLootItem(item_id, c->CharacterID());
 	const auto *item    = item_data ? database.GetItem(item_data->item_id) : nullptr;
 	if (!item) {
-		SendAdvLootResult(c, AdvLootResultGone, sequence);
+		AdvancedLootItemGone(c, item_id, sequence);
 		return;
 	}
 
@@ -636,7 +648,7 @@ void Corpse::AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence)
 		)
 	);
 	if (!inst) {
-		SendAdvLootResult(c, AdvLootResultGone, sequence);
+		AdvancedLootItemGone(c, item_id, sequence);
 		return;
 	}
 
@@ -765,6 +777,9 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 	if (!target || !IsAdvancedLootFor(target)) {
 		c->Message(Chat::Loot, "%s cannot receive loot from this corpse.", to_name.c_str());
 		SendAdvLootClearPending(c, GetID(), item_id);
+
+		// the clear alone leaves the Give row busy when the target is out of the zone, so send the rows again
+		ResendAdvancedLootItems(c);
 		return;
 	}
 
@@ -1216,14 +1231,22 @@ void Corpse::MarkAdvancedLootPresent(Client *c)
 
 	m_advloot_present.insert(c->CharacterID());
 
-	// replace the locked rows: remove the corpse from this player's window, then send it again unlocked
+	// replace the locked rows with unlocked ones
+	ResendAdvancedLootItems(c);
+}
+
+// removes the corpse from this player's window and sends its rows again
+void Corpse::ResendAdvancedLootItems(Client *c)
+{
 	SerializeBuffer buf;
 	buf.WriteUInt32(GetID());
 	auto outapp = new EQApplicationPacket(OP_AdvLootRemoveCorpse, std::move(buf));
 	c->QueuePacket(outapp);
 	safe_delete(outapp);
 
-	SendAdvancedLootItems(c);
+	if (IsAdvancedLootFor(c) && !m_player_corpse_depop) {
+		SendAdvancedLootItems(c);
+	}
 }
 
 void Corpse::EndAdvancedLoot()
