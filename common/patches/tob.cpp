@@ -22,6 +22,7 @@ Copyright (C) 2001-2026 EQEmu Development Team
 #include "common/global_define.h"
 #include "common/eqemu_config.h"
 #include "common/eqemu_logsys.h"
+#include "common/fellowship.h"
 #include "common/opcodemgr.h"
 
 #include "common/eq_stream_ident.h"
@@ -111,6 +112,10 @@ namespace TOB
 		TOBGuildBankAcknowledge = 9,
 	};
 
+	// OP_PickZoneWindow: the window lists zones, then one zone id for each of up to 6 group members
+	static constexpr uint32 TOB_PICK_ZONE_GROUP_MEMBER_ZONES = 6;
+	static constexpr uint8  TOB_PICK_ZONE_SHOW_WINDOW        = 1; // first byte of the packet: open the window
+
 	static constexpr uint32 EMU_LFGUILD_HEADER_SIZE = 8;  // emu OP_LFGuild header: u32 command + u32 unknown
 	static constexpr uint32 TOB_BUYER_LINE_TRAILER_SIZE = 13; // unused bytes the client appends to each buy line
 
@@ -163,6 +168,38 @@ namespace TOB
 
 	// Item packet types
 	static item::ItemPacketType ServerToTOBItemPacketType(ItemPacketType tob_type);
+
+	// key ring size the client shows and enforces, 0 when key rings are off
+	static inline int32 TOBKeyRingSlots(int ring)
+	{
+		if (!RuleB(Character, EnableKeyRings)) {
+			return 0;
+		}
+
+		return std::clamp(RuleI(Character, KeyRingSlots), 0, static_cast<int>(EQ::invslot::KEYRING_CLIENT_SIZE[ring]));
+	}
+
+	// Store-feature claims the client checks before a key ring takes an item. The mount ring is always available;
+	// the others need their claim id with a value above 0 in the player profile claims array.
+	struct KeyRingClaim_Struct {
+		int      ring;     // EQ::invslot::KeyRing this claim unlocks
+		uint32   claim_id; // store feature claim id the client checks
+	};
+
+	static constexpr KeyRingClaim_Struct TOB_KEYRING_CLAIMS[] = {
+		{ EQ::invslot::KeyRingIllusion,       EQ::invslot::KEYRING_CLAIM_ILLUSION },
+		{ EQ::invslot::KeyRingFamiliar,       EQ::invslot::KEYRING_CLAIM_FAMILIAR },
+		{ EQ::invslot::KeyRingHeroForge,      EQ::invslot::KEYRING_CLAIM_HERO_FORGE },
+		{ EQ::invslot::KeyRingTeleportation,  EQ::invslot::KEYRING_CLAIM_TELEPORTATION },
+		{ EQ::invslot::KeyRingActivatedItems, EQ::invslot::KEYRING_CLAIM_ACTIVATED_ITEMS },
+	};
+
+	// claim value the client wants for a feature the character has (it only tests for above 0)
+	static constexpr int32 TOB_CLAIM_VALUE_OWNED = 1;
+
+	// selected stat item index of a key ring (three s16 per ring in the player profile): -1 = none selected
+	static constexpr int16 TOB_KEYRING_STAT_NONE = -1;
+	static constexpr int   TOB_KEYRING_STAT_ITEMS = 3; // stat item indexes sent per ring
 
 	// casting slots
 	static inline spells::CastingSlot ServerToTOBCastingSlot(EQ::spells::CastingSlot slot);
@@ -1177,6 +1214,83 @@ namespace TOB
 		FINISH_ENCODE();
 	}
 
+	ENCODE(OP_EvolveItem)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size < sizeof(EvolveItemMessaging)) {
+			LogNetcode("TOB::ENCODE(OP_EvolveItem) packet too small [{}]", in->size);
+			delete in;
+			return;
+		}
+
+		auto emu = reinterpret_cast<EvolveItemMessaging *>(in->pBuffer);
+
+		switch (emu->action) {
+			case EvolvingItems::Actions::TRANSFER_WINDOW_DETAILS: {
+				EvolveXPWindowSend           e{};
+				EQ::Util::MemoryStreamReader ss(emu->serialized_data, in->size - sizeof(emu->action));
+				cereal::BinaryInputArchive   ar(ss);
+				ar(e);
+
+				const EQ::ItemInstance *item_1 = nullptr;
+				const EQ::ItemInstance *item_2 = nullptr;
+				if (e.item1_present && e.serialize_item_1.size() >= sizeof(EQ::InternalSerializedItem_Struct)) {
+					item_1 = static_cast<const EQ::ItemInstance *>(
+						reinterpret_cast<EQ::InternalSerializedItem_Struct *>(e.serialize_item_1.data())->inst);
+				}
+				if (e.item2_present && e.serialize_item_2.size() >= sizeof(EQ::InternalSerializedItem_Struct)) {
+					item_2 = static_cast<const EQ::ItemInstance *>(
+						reinterpret_cast<EQ::InternalSerializedItem_Struct *>(e.serialize_item_2.data())->inst);
+				}
+
+				// packed header (action, both unique ids, compatibility, max level, a presence byte per item), then the
+				// TOB-serialized previews of both items
+				SerializeBuffer buf;
+				buf.WriteUInt32(e.action);
+				buf.WriteUInt64(e.item1_unique_id);
+				buf.WriteUInt64(e.item2_unique_id);
+				buf.WriteUInt32(e.compatibility);
+				buf.WriteUInt32(e.max_transfer_level);
+				buf.WriteUInt8(item_1 ? 1 : 0);
+				buf.WriteUInt8(item_2 ? 1 : 0);
+				if (item_1) {
+					SerializeItem(buf, item_1, 0, 0, ItemPacketMerchant);
+				}
+				if (item_2) {
+					SerializeItem(buf, item_2, 0, 0, ItemPacketMerchant);
+				}
+
+				auto outapp = new EQApplicationPacket(OP_EvolveItem, std::move(buf));
+				dest->FastQueuePacket(&outapp, ack_req);
+				delete in;
+				break;
+			}
+			default: {
+				// 0 (progress update) and 1 (open the transfer window)
+				if (in->size != sizeof(EvolveItemToggle)) {
+					LogNetcode("TOB::ENCODE(OP_EvolveItem) action [{}] wrong size [{}]", emu->action, in->size);
+					delete in;
+					return;
+				}
+
+				auto toggle = reinterpret_cast<EvolveItemToggle *>(in->pBuffer);
+				auto outapp = new EQApplicationPacket(OP_EvolveItem, sizeof(structs::EvolveItemToggle_Struct));
+				auto eq     = reinterpret_cast<structs::EvolveItemToggle_Struct *>(outapp->pBuffer);
+				eq->action      = toggle->action;
+				eq->unknown_004 = toggle->unknown_004;
+				eq->unique_id   = toggle->unique_id;
+				eq->percentage  = toggle->percentage;
+				eq->activated   = toggle->activated;
+
+				dest->FastQueuePacket(&outapp, ack_req);
+				delete in;
+				break;
+			}
+		}
+	}
+
 	ENCODE(OP_ExpansionInfo)
 	{
 		ENCODE_LENGTH_EXACT(ExpansionInfo_Struct);
@@ -1194,6 +1308,186 @@ namespace TOB
 		//later we should change the underlying server to use this more accurate value
 		//and encode the 330 in the other patches
 		eq->exp = emu->exp * 100000 / 330;
+
+		FINISH_ENCODE();
+	}
+
+	ENCODE(OP_FactionList)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size < sizeof(FactionList_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_FactionList) packet too small [{}]", in->size);
+			delete in;
+			return;
+		}
+
+		auto emu = reinterpret_cast<FactionList_Struct *>(in->pBuffer);
+		if (emu->count > (in->size - sizeof(FactionList_Struct)) / sizeof(FactionListEntry_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_FactionList) count [{}] does not fit size [{}]", emu->count, in->size);
+			delete in;
+			return;
+		}
+
+		// u32 count, count x {u32 faction id, s32 value}
+		SerializeBuffer buf;
+		buf.WriteUInt32(emu->count);
+		for (uint32 i = 0; i < emu->count; ++i) {
+			buf.WriteUInt32(emu->entries[i].faction_id);
+			buf.WriteInt32(emu->entries[i].value);
+		}
+
+		auto outapp = new EQApplicationPacket(OP_FactionList, std::move(buf));
+		dest->FastQueuePacket(&outapp, ack_req);
+		delete in;
+	}
+
+	ENCODE(OP_FactionUpdate)
+	{
+		ENCODE_LENGTH_EXACT(FactionUpdate_Struct);
+		SETUP_DIRECT_ENCODE(FactionUpdate_Struct, structs::FactionUpdate_Struct);
+
+		OUT(show_message);
+		OUT(message_type);
+		OUT(faction_id);
+		OUT(direction);
+		OUT(old_value);
+		OUT(new_value);
+
+		FINISH_ENCODE();
+	}
+
+	ENCODE(OP_FindZoneConnections)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size < sizeof(FindZoneConnections_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_FindZoneConnections) packet too small [{}]", in->size);
+			delete in;
+			return;
+		}
+
+		auto emu = reinterpret_cast<FindZoneConnections_Struct *>(in->pBuffer);
+		if (emu->count > (in->size - sizeof(FindZoneConnections_Struct)) / sizeof(FindZoneConnection_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_FindZoneConnections) count [{}] does not fit size [{}]", emu->count, in->size);
+			delete in;
+			return;
+		}
+
+		// u32 count, count x structs::FindZoneConnection_Struct (y, x, z order for the location)
+		SerializeBuffer buf;
+		buf.WriteUInt32(emu->count);
+		for (uint32 i = 0; i < emu->count; ++i) {
+			const auto &row = emu->entries[i];
+			buf.WriteUInt32(row.row_type);
+			buf.WriteUInt32(row.id);
+			buf.WriteUInt32(row.unknown08);
+			buf.WriteUInt32(row.zone_id);
+			buf.WriteUInt32(row.number);
+			buf.WriteFloat(row.loc.y);
+			buf.WriteFloat(row.loc.x);
+			buf.WriteFloat(row.loc.z);
+		}
+
+		auto outapp = new EQApplicationPacket(OP_FindZoneConnections, std::move(buf));
+		dest->FastQueuePacket(&outapp, ack_req);
+		delete in;
+	}
+
+	static_assert(structs::FELLOWSHIP_MAX_MEMBERS == Fellowship::MAX_MEMBERS, "ToB fellowship member slots must match the server limit");
+
+	ENCODE(OP_FellowshipCampfireList)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		const auto emu      = reinterpret_cast<const FellowshipCampfireList_Struct *>(in->pBuffer);
+		const bool has_head = in->size >= sizeof(FellowshipCampfireList_Struct);
+		if (!has_head || in->size != sizeof(FellowshipCampfireList_Struct) + emu->count * sizeof(FellowshipCampfireListEntry_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_FellowshipCampfireList) wrong size [{}]", in->size);
+			delete in;
+			return;
+		}
+
+		SerializeBuffer buffer;
+		buffer.WriteUInt32(emu->count);
+		for (uint32 index = 0; index < emu->count; ++index) {
+			const auto &entry = emu->entries[index];
+
+			buffer.WriteUInt8(entry.is_usable);
+			buffer.WriteUInt32(entry.campfire_type);
+			buffer.WriteUInt32(entry.description_id);
+			buffer.WriteString(std::string(entry.name, strnlen(entry.name, sizeof(entry.name))));
+		}
+
+		auto outapp = new EQApplicationPacket(OP_FellowshipCampfireList, std::move(buffer));
+		dest->FastQueuePacket(&outapp, ack_req);
+
+		delete in;
+	}
+
+	ENCODE(OP_FellowshipInvite)
+	{
+		ENCODE_LENGTH_EXACT(FellowshipInvite_Struct);
+		SETUP_DIRECT_ENCODE(FellowshipInvite_Struct, structs::FellowshipAction_Struct);
+
+		eq->action                  = FellowshipInvite;
+		eq->target_guid.Id          = emu->target_character_id;
+		eq->target_guid.WorldId     = RuleI(World, Id);
+		eq->inviter_guid.Id         = emu->inviter_character_id;
+		eq->inviter_guid.WorldId    = RuleI(World, Id);
+		eq->fellowship_guid.Id      = emu->fellowship_id;
+		eq->fellowship_guid.WorldId = RuleI(World, Id);
+
+		FINISH_ENCODE();
+	}
+
+	ENCODE(OP_FellowshipUpdate)
+	{
+		ENCODE_LENGTH_EXACT(FellowshipUpdate_Struct);
+		SETUP_DIRECT_ENCODE(FellowshipUpdate_Struct, structs::FellowshipUpdate_Struct);
+
+		eq->fellowship_id.Id      = emu->fellowship_id;
+		eq->fellowship_id.WorldId = RuleI(World, Id);
+		strn0cpy(eq->motd, emu->motd, sizeof(eq->motd));
+
+		const uint32 count = std::min<uint32>(emu->member_count, Fellowship::MAX_MEMBERS);
+		eq->member_count   = count;
+		for (uint32 i = 0; i < count; ++i) {
+			const auto &member = emu->members[i];
+			auto       &out    = eq->members[i];
+
+			out.guid.Id      = member.character_id;
+			out.guid.WorldId = RuleI(World, Id);
+			strn0cpy(out.name, member.name, sizeof(out.name));
+			out.zone    = member.zone_id | (static_cast<uint32>(member.instance_id) << structs::FELLOWSHIP_ZONE_INSTANCE_SHIFT);
+			out.level   = member.level;
+			out.class_  = member.class_;
+			out.last_on = member.last_on;
+
+			eq->exp_sharing[i]  = member.is_exp_sharing;
+			eq->exp_capped[i]   = member.is_exp_capped;
+			eq->offline_mode[i] = member.is_offline_mode;
+		}
+
+		eq->now         = static_cast<uint32>(time(nullptr));
+		eq->unknown2140 = structs::FELLOWSHIP_UPDATE_UNKNOWN2140;
+
+		if (emu->campsite.expires_at != 0) {
+			auto &campsite = eq->campsite;
+
+			campsite.x                     = emu->campsite.x;
+			campsite.y                     = emu->campsite.y;
+			campsite.z                     = emu->campsite.z;
+			campsite.zone                  = emu->campsite.zone_id | (static_cast<uint32>(emu->campsite.instance_id) << structs::FELLOWSHIP_ZONE_INSTANCE_SHIFT);
+			campsite.expires_at            = emu->campsite.expires_at;
+			campsite.fellowship_id.Id      = emu->fellowship_id;
+			campsite.fellowship_id.WorldId = RuleI(World, Id);
+			campsite.campfire_type         = emu->campsite.campfire_type;
+			campsite.is_present            = 1;
+		}
 
 		FINISH_ENCODE();
 	}
@@ -1311,6 +1605,20 @@ namespace TOB
 		dest->FastQueuePacket(&outapp, ack_req);
 
 		delete in;
+	}
+
+	ENCODE(OP_GroupCancelInvite)
+	{
+		constexpr uint16 GroupCancelUnknown160Value = 0x0100; // the client sends this value in the same field
+		ENCODE_LENGTH_EXACT(GroupCancel_Struct);
+		SETUP_DIRECT_ENCODE(GroupCancel_Struct, structs::GroupCancel_Struct);
+
+		memcpy(eq->name1, emu->name1, sizeof(eq->name1));
+		memcpy(eq->name2, emu->name2, sizeof(eq->name2));
+		eq->unknown160 = GroupCancelUnknown160Value;
+		OUT(toggle);
+
+		FINISH_ENCODE();
 	}
 
 	ENCODE(OP_GroupInvite)
@@ -1489,7 +1797,7 @@ namespace TOB
 			}
 
 			SerializeBuffer buffer;
-			buffer.WriteUInt32(0);
+			buffer.WriteUInt32(gu2->group_id ? gu2->group_id : structs::GROUP_ID_PLACEHOLDER);
 			buffer.WriteUInt32(member_count);
 			buffer.WriteString(gu2->leadersname);
 
@@ -1532,8 +1840,10 @@ namespace TOB
 		SETUP_DIRECT_ENCODE(SpawnHPUpdate_Struct, structs::SpawnHPUpdate_Struct);
 
 		OUT(spawn_id);
-		OUT(cur_hp);
-		OUT(max_hp);
+		// self updates carry HP minus item HP (the client adds item HP back), which goes negative below that
+		// amount: sign-extend, or it reaches ToB as ~4 billion and the bar sits at 100% until death
+		eq->cur_hp = static_cast<int32>(emu->cur_hp);
+		eq->max_hp = static_cast<int32>(emu->max_hp);
 
 		FINISH_ENCODE();
 	}
@@ -1585,6 +1895,140 @@ namespace TOB
 	}
 
 	ENCODE(OP_ItemLinkResponse) { ENCODE_FORWARD(OP_ItemPacket); }
+
+	ENCODE(OP_ItemOverflow)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size != sizeof(ItemOverflow_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_ItemOverflow) wrong size [{}]", in->size);
+			delete in;
+			return;
+		}
+
+		auto emu = reinterpret_cast<ItemOverflow_Struct *>(in->pBuffer);
+
+		// {u8 4, u64 item index} = row removed, {u8 7} = list cleared
+		SerializeBuffer buf;
+		switch (emu->action) {
+			case ItemOverflowRemoved:
+				buf.WriteUInt8(static_cast<uint8>(emu->action));
+				buf.WriteUInt64(emu->item_index);
+				break;
+			case ItemOverflowClear:
+				buf.WriteUInt8(static_cast<uint8>(emu->action));
+				break;
+			default:
+				LogNetcode("TOB::ENCODE(OP_ItemOverflow) unknown action [{}]", emu->action);
+				delete in;
+				return;
+		}
+
+		auto outapp = new EQApplicationPacket(OP_ItemOverflow, std::move(buf));
+		dest->FastQueuePacket(&outapp, ack_req);
+		delete in;
+	}
+
+	ENCODE(OP_PVPLeaderBoardDetailsReply)
+	{
+		ENCODE_LENGTH_EXACT(PVPLeaderBoardDetailsReply_Struct);
+		SETUP_DIRECT_ENCODE(PVPLeaderBoardDetailsReply_Struct, structs::PVPLeaderBoardDetailsReply_Struct);
+
+		strn0cpy(eq->Name, emu->Name, sizeof(eq->Name));
+		memcpy(eq->Unknown064, emu->Unknown064, sizeof(eq->Unknown064));
+		OUT(Level);
+		OUT(Race);
+		OUT(Class);
+		eq->GuildID = emu->GuildID;
+		OUT(TotalAA);
+		OUT(Kills);
+		OUT(Deaths);
+		OUT(Infamy);
+		OUT(Points);
+
+		FINISH_ENCODE();
+	}
+
+	ENCODE(OP_PVPStats)
+	{
+		ENCODE_LENGTH_EXACT(PVPStats_Struct);
+		SETUP_DIRECT_ENCODE(PVPStats_Struct, structs::PVPStats_Struct);
+
+		OUT(Kills);
+		OUT(Deaths);
+		OUT(PVPPointsAvailable);
+		OUT(TotalPVPPoints);
+		OUT(BestKillStreak);
+		OUT(WorstDeathStreak);
+		OUT(CurrentKillStreak);
+		OUT(Infamy);
+		OUT(Vitality);
+
+		static_assert(sizeof(eq->LastDeath) == sizeof(emu->LastDeath), "PvP entry size");
+		memcpy(&eq->LastDeath, &emu->LastDeath, sizeof(eq->LastDeath));
+
+		auto copy_entry = [](structs::PVPStatsEntry96_Struct &d, const PVPStatsEntry_Struct &e) {
+			strn0cpy(d.Name, e.Name, sizeof(d.Name));
+			d.Level  = e.Level;
+			d.Race   = e.Race;
+			d.Class  = e.Class;
+			d.Zone   = e.Zone;
+			d.Time   = e.Time;
+			d.Points = e.Points;
+		};
+
+		copy_entry(eq->LastKill, emu->LastKill);
+		constexpr size_t n_eq  = sizeof(eq->KillsLast24Hours) / sizeof(eq->KillsLast24Hours[0]);
+		constexpr size_t n_emu = sizeof(emu->KillsLast24Hours) / sizeof(emu->KillsLast24Hours[0]);
+		for (size_t i = 0; i < std::min(n_eq, n_emu); ++i) {
+			copy_entry(eq->KillsLast24Hours[i], emu->KillsLast24Hours[i]);
+		}
+
+		FINISH_ENCODE();
+	}
+
+	ENCODE(OP_PickZoneWindow)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size < sizeof(PickZoneWindow_Struct)) {
+			LogNetcode("TOB::ENCODE(OP_PickZoneWindow) wrong size [{}]", in->size);
+			delete in;
+			return;
+		}
+
+		auto emu = reinterpret_cast<PickZoneWindow_Struct *>(in->pBuffer);
+
+		int count = emu->option_count;
+		const int max_entries = static_cast<int>(sizeof(emu->entries) / sizeof(emu->entries[0]));
+		count = std::clamp(count, 0, max_entries);
+
+		// serialized: u8 show, u32 session, current zone header (u32 zone, u32 players, u8 locked),
+		// u32 count, count x {u32 instance, u32 zone, u32 players, u8 unknown}, 6 x u32 group member zones
+		SerializeBuffer buf;
+		buf.WriteUInt8(TOB_PICK_ZONE_SHOW_WINDOW);
+		buf.WriteUInt32(static_cast<uint32>(emu->session_id));
+		buf.WriteUInt32(count > 0 ? static_cast<uint16>(emu->entries[0].zone_id) : 0); // header only
+		buf.WriteUInt32(0);
+		buf.WriteUInt8(0);
+		buf.WriteUInt32(static_cast<uint32>(count));
+		for (int i = 0; i < count; ++i) {
+			const auto &e = emu->entries[i];
+			buf.WriteUInt32(static_cast<uint32>(e.instance_id));
+			buf.WriteUInt32(static_cast<uint16>(e.zone_id));
+			buf.WriteUInt32(static_cast<uint32>(e.player_count));
+			buf.WriteUInt8(0);
+		}
+		for (uint32 i = 0; i < TOB_PICK_ZONE_GROUP_MEMBER_ZONES; ++i) {
+			buf.WriteUInt32(0);
+		}
+
+		auto outapp = new EQApplicationPacket(OP_PickZoneWindow, std::move(buf));
+		dest->FastQueuePacket(&outapp, ack_req);
+		delete in;
+	}
 
 	ENCODE(OP_ItemPacket)
 	{
@@ -1712,6 +2156,37 @@ namespace TOB
 		memcpy(emu->unknown004, eq->unknown004, sizeof(emu->unknown004));
 		strncpy(emu->item_name, eq->item_name, sizeof(emu->item_name) - 1);
 		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_ItemOverflow)
+	{
+		// C2S: {u16 0} list, {u16 1, u64 item index} retrieve, {u16 2} retrieve all
+		// (structs::ItemOverflowRequest_Struct and structs::ItemOverflowRetrieve_Struct)
+		const uint32 size = __packet->size;
+		__packet->SetReadPosition(0);
+
+		const uint16 action     = __packet->ReadUInt16();
+		uint64       item_index = 0;
+		if (action == ItemOverflowRetrieve) {
+			item_index = __packet->ReadUInt64();
+		}
+		const bool action_ok = action == ItemOverflowList || action == ItemOverflowRetrieve ||
+			action == ItemOverflowRetrieveAll;
+		if (__packet->ReadError() || !action_ok || __packet->ReadRemaining() != 0) {
+			LogNetcode("TOB OP_ItemOverflow C2S action [{}] size [{}] not handled", action, size);
+			__packet->SetOpcode(OP_Unknown);
+			return;
+		}
+
+		unsigned char *__eq_buffer = __packet->pBuffer;
+		__packet->size    = sizeof(ItemOverflow_Struct);
+		__packet->pBuffer = new unsigned char[__packet->size] {};
+		auto emu = reinterpret_cast<ItemOverflow_Struct *>(__packet->pBuffer);
+
+		emu->action     = action;
+		emu->item_index = item_index;
+
+		delete[] __eq_buffer;
 	}
 
 	DECODE(OP_ItemPreviewRequest)
@@ -2343,14 +2818,14 @@ namespace TOB
 		out.WriteUInt32(9); //body_tint_count
 		//u32 body_tints[body_tint_count];
 		for (int i = 0; i < 9; ++i) {
-			out.WriteUInt32(0);
+			out.WriteUInt32(i < EQ::textures::materialCount ? emu->item_tint.Slot[i].Color : 0);
 		}
 
 		//u32 equip_tint_count;
 		out.WriteUInt32(9); //equip_tint_count
 		//u32 equip_tints[equip_tint_count];
 		for (int i = 0; i < 9; ++i) {
-			out.WriteUInt32(0);
+			out.WriteUInt32(i < EQ::textures::materialCount ? emu->item_tint.Slot[i].Color : 0);
 		}
 
 		/*
@@ -2564,11 +3039,13 @@ namespace TOB
 		out.WriteUInt8(0);
 
 		//u32 buff_count;
-		out.WriteUInt32(42);
+		// the client copies 62 entries into its long buff slots 0..61, so send all of them
+		out.WriteUInt32(spells::CLIENT_LONG_BUFFS);
 
 		//PackedEQAffect buffs[buff_count];
-		//todo: fix
-		for (int i = 0; i < 42; ++i) {
+		// these fill the client's local affect array, which the buff window checks before it will send
+		// a remove request. Server long slots map 1:1; client long slots past ours stay empty.
+		for (int i = 0; i < spells::CLIENT_LONG_BUFFS; ++i) {
 			/*
 			struct EQAffect
 			{
@@ -2586,16 +3063,36 @@ namespace TOB
 			};
 
 			*/
-			out.WriteFloat(1.0f);
-			out.WriteUInt64(0);
-			out.WriteUInt32(0);
-			out.WriteUInt32(0);
-			out.WriteUInt8(0);
-			out.WriteUInt32(0xFFFFFFFF);
-			out.WriteUInt32(0);
-			out.WriteUInt32(0);
-			out.WriteUInt32(0);
-			out.WriteUInt8(0);
+			constexpr float  BardModifierScale = 10.0f;       // Buffs_Struct::bard_modifier is in tenths (10 = 1.0)
+			const bool has_buff = i < EQ::spells::LONG_BUFFS && i < static_cast<int>(BUFF_COUNT) &&
+				emu->buffs[i].spellid != 0 && emu->buffs[i].spellid != SPELL_UNKNOWN; // no IsValidSpell: world links this file without spells[]
+			if (has_buff) {
+				const auto& buff = emu->buffs[i];
+				// the client multiplies most effect values by this; 0 would zero the buff
+				out.WriteFloat(buff.bard_modifier > 0 ? static_cast<float>(buff.bard_modifier) / BardModifierScale : 1.0f);
+				out.WriteUInt32(buff.player_id);
+				out.WriteUInt16(static_cast<uint16>(RuleI(World, Id)));
+				out.WriteUInt16(0);
+				out.WriteUInt32(buff.duration);
+				out.WriteUInt32(buff.duration); // the profile has no initial duration
+				out.WriteUInt8(buff.level > 0 ? buff.level : emu->level);
+				out.WriteInt32(buff.spellid);
+				out.WriteInt32(buff.num_hits);
+				out.WriteUInt32(0);
+				out.WriteUInt32(0);
+				out.WriteUInt8(0); // any non-zero type reverses the buff
+			} else {
+				out.WriteFloat(1.0f);
+				out.WriteUInt64(0);
+				out.WriteUInt32(0);
+				out.WriteUInt32(0);
+				out.WriteUInt8(0);
+				out.WriteUInt32(TOB_INVALID_ID); // spell id of an empty affect
+				out.WriteUInt32(0);
+				out.WriteUInt32(0);
+				out.WriteUInt32(0);
+				out.WriteUInt8(0);
+			}
 			//SlotData slots[6];
 			for (int j = 0; j < 6; ++j) {
 				/*
@@ -2747,16 +3244,19 @@ namespace TOB
 		out.WriteUInt32(0);
 
 		//ItemIndex keyring_item_index[6];
-		for (int i = 0; i < 6; ++i) {
+		// Unfinished: Stat Mount / Stat Illusion / Stat Familiar are not implemented. This is the selected stat
+		// item per ring, but the packet the Key Ring window sends to pick one is not known yet (needs a Live
+		// capture), so every ring reports none (TOB_KEYRING_STAT_NONE).
+		for (int i = 0; i < EQ::invslot::KEYRING_COUNT; ++i) {
 			/*
 			s16 slot1;
 			s16 slot2;
 			s16 slot3;
 			*/
 
-			out.WriteInt16(-1);
-			out.WriteInt16(-1);
-			out.WriteInt16(-1);
+			for (int stat = 0; stat < TOB_KEYRING_STAT_ITEMS; ++stat) {
+				out.WriteInt16(TOB_KEYRING_STAT_NONE);
+			}
 		}
 
 		/*
@@ -2864,8 +3364,24 @@ namespace TOB
 		out.WriteUInt32(emu->platinum_shared);
 
 		//u32 claim_count;
-		out.WriteUInt32(0);
-		//Claim claims[claim_count];
+		//Claim claims[claim_count]; { u32 claim_id, s32 value }
+		{
+			// the mount ring needs no claim, so it is not in TOB_KEYRING_CLAIMS
+			std::vector<uint32> claims;
+			if (RuleB(Character, EnableKeyRings)) {
+				for (const auto &claim : TOB_KEYRING_CLAIMS) {
+					if (emu->keyring_unlock_mask & (1u << claim.ring)) {
+						claims.push_back(claim.claim_id);
+					}
+				}
+			}
+
+			out.WriteUInt32(static_cast<uint32>(claims.size()));
+			for (const auto claim_id : claims) {
+				out.WriteUInt32(claim_id);
+				out.WriteInt32(TOB_CLAIM_VALUE_OWNED);
+			}
+		}
 
 		//Tribute tribute;
 		/*
@@ -3113,6 +3629,7 @@ namespace TOB
 		out.WriteUInt32(emu->PVPLastKill.Time);
 		out.WriteUInt32(emu->PVPLastKill.Points);
 		out.WriteUInt32(emu->PVPLastKill.Level);
+		out.WriteUInt32(0); // the client reads 6 x u32 then a u64 after the name: 32 bytes
 
 		//PvPDeath last_death;
 		/*
@@ -3162,6 +3679,7 @@ namespace TOB
 			out.WriteUInt32(emu->PVPRecentKills[i].Time);
 			out.WriteUInt32(emu->PVPRecentKills[i].Points);
 			out.WriteUInt32(emu->PVPRecentKills[i].Level);
+			out.WriteUInt32(0); // u64 tail, see last_kill
 		}
 
 		/*
@@ -4116,7 +4634,9 @@ namespace TOB
 	enum TOBDelegateType : uint32 {
 		EmuDelegateMainAssist = 3,
 		EmuDelegateMainMarker = 4,
+		EmuDelegateMasterLooter = 100, // Advanced Loot master looter
 		TOBDelegateMainAssist = 1, // eqstr 0x2242/0x2248
+		TOBDelegateMasterLooter = 0,
 		TOBDelegateMainMarker = 2, // eqstr 0x2243/0x2249
 	};
 
@@ -4125,13 +4645,15 @@ namespace TOB
 		switch (t) {
 			case EmuDelegateMainAssist: return TOBDelegateMainAssist;
 			case EmuDelegateMainMarker: return TOBDelegateMainMarker;
-			default: return TOB_INVALID_ID; // emu type 5 has no ToB case; ToB type 0 has no emu value
+			case EmuDelegateMasterLooter: return TOBDelegateMasterLooter;
+			default: return TOB_INVALID_ID; // emu type 5 has no ToB case; ToB has no other types
 		}
 	}
 
 	static inline uint32 TOBToServerDelegateType(uint32 t)
 	{
 		switch (t) {
+			case TOBDelegateMasterLooter: return EmuDelegateMasterLooter;
 			case TOBDelegateMainAssist: return EmuDelegateMainAssist;
 			case TOBDelegateMainMarker: return EmuDelegateMainMarker;
 			default: return TOB_INVALID_ID; // unknown to the server; Handle_OP_RaidDelegateAbility ignores it
@@ -4841,12 +5363,13 @@ namespace TOB
 		EQApplicationPacket* in = *p;
 		*p = nullptr;
 
-		if (in->size != sizeof(InspectBuffs_Struct)) {
+		if (in->size != sizeof(InspectBuffs_Struct) && in->size != sizeof(InspectBuffsDetailed_Struct)) {
 			LogNetcode("TOB::ENCODE(OP_InspectBuffs) wrong size [{}]", in->size);
 			delete in;
 			return;
 		}
 		auto emu = reinterpret_cast<InspectBuffs_Struct*>(in->pBuffer);
+		auto ext = in->size == sizeof(InspectBuffsDetailed_Struct) ? reinterpret_cast<InspectBuffsDetailed_Struct*>(in->pBuffer) : nullptr;
 		constexpr size_t slots = sizeof(emu->spell_id) / sizeof(emu->spell_id[0]);
 
 		uint32 count = 0;
@@ -4858,15 +5381,15 @@ namespace TOB
 
 		SerializeBuffer buf;
 		buf.WriteUInt32(count);
-		buf.WriteUInt32(0);  // target spawn id: 0 -> client uses its current target's name
-		buf.WriteUInt8(0);   // "cast by you" header flag
+		buf.WriteUInt32(ext ? ext->target_id : 0);  // target spawn id: 0 -> client uses its current target's name
+		buf.WriteUInt8(ext ? ext->only_mine : 0);  // "cast by you" header flag (/inspectbuffs mine)
 		for (size_t i = 0; i < slots; ++i) {
 			if (emu->spell_id[i] <= 0) {
 				continue;
 			}
 			buf.WriteUInt32(emu->spell_id[i]);
 			buf.WriteInt32(emu->tics_remaining[i]); // client: seconds = ticks * 6, < 0 = permanent
-			buf.WriteUInt64(0);                     // caster id (0 = no " [caster]" suffix)
+			buf.WriteUInt64(ext ? ext->caster_id[i] : 0); // caster id (0 = no " [caster]" suffix)
 		}
 
 		auto outapp = new EQApplicationPacket(OP_InspectBuffs, buf.size());
@@ -4945,6 +5468,405 @@ namespace TOB
 
 
 	// ---- alt currency, group make leader/follow2, guild bank, adventure merchant ----
+
+	// Zone to client: AdvLootCorpseItems_Struct followed by item_count AdvLootCorpseItem_Struct (see
+	// Corpse::SendAdvancedLootItems). The item links arrive in server format and are converted here.
+	ENCODE(OP_AdvLootCorpseItems)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size < sizeof(AdvLootCorpseItems_Struct)) {
+			LogNetcode("[{}] Malformed OP_AdvLootCorpseItems ({} bytes), dropped", __FUNCTION__, in->size);
+			delete in;
+			return;
+		}
+
+		auto header = reinterpret_cast<const AdvLootCorpseItems_Struct *>(in->pBuffer);
+		const uint64 expected_size = sizeof(AdvLootCorpseItems_Struct) + uint64(header->item_count) * sizeof(AdvLootCorpseItem_Struct);
+		if (in->size != expected_size) {
+			LogNetcode("[{}] Malformed OP_AdvLootCorpseItems ({} bytes for {} items), dropped", __FUNCTION__, in->size, header->item_count);
+			delete in;
+			return;
+		}
+
+		auto items = reinterpret_cast<const AdvLootCorpseItem_Struct *>(in->pBuffer + sizeof(AdvLootCorpseItems_Struct));
+
+		SerializeBuffer buf;
+		buf.WriteUInt8(header->present);
+		buf.WriteUInt8(header->shared);
+		buf.WriteUInt32(header->unlock_seconds);
+		buf.WriteUInt32(header->corpse_id);
+		buf.WriteUInt32(header->item_count);
+		buf.WriteString(std::string(header->corpse_name, strnlen(header->corpse_name, sizeof(header->corpse_name))));
+
+		for (uint32 i = 0; i < header->item_count; ++i) {
+			const AdvLootCorpseItem_Struct &item = items[i];
+
+			structs::AdvLootItemTrailer_Struct trailer{};
+			trailer.unknown004 = structs::ADVLOOT_TRAILER_UNKNOWN004;
+			trailer.unknown008 = structs::ADVLOOT_TRAILER_UNKNOWN008;
+
+			std::string link_out;
+			ServerToTOBConvertLinks(link_out, std::string(item.item_link, strnlen(item.item_link, sizeof(item.item_link))), false);
+
+			buf.WriteUInt64(item.item_id);
+			buf.WriteUInt32(item.icon);
+			buf.WriteUInt32(item.shared_quantity);
+			buf.WriteUInt32(item.stack_size);
+			buf.WriteUInt8(0);
+			buf.WriteUInt32(0);
+			buf.WriteUInt32(item.personal_quantity);
+			buf.WriteString(std::string(item.item_name, strnlen(item.item_name, sizeof(item.item_name))));
+			buf.WriteUInt32(trailer.unknown000);
+			buf.WriteUInt32(trailer.unknown004);
+			buf.WriteUInt32(trailer.unknown008);
+			buf.WriteUInt32(trailer.unknown012);
+			buf.WriteUInt32(trailer.unknown016);
+			buf.WriteLengthString(link_out);
+		}
+
+		auto outapp = new EQApplicationPacket(OP_AdvLootCorpseItems, std::move(buf));
+		delete in;
+		dest->FastQueuePacket(&outapp, ack_req);
+	}
+
+	// OP_AdvLoot and OP_AdvLootMasterLooter, zone to client. The zone sends one AdvLoot*_Struct per subtype
+	// (eq_packet_structs.h); the wire layouts are written here.
+	static constexpr uint32 TOB_ADVLOOT_RESULT_ENTRY_COUNT = 1; // entries in a loot result; the client expects one
+	static constexpr uint32 TOB_ADVLOOT_ASK_CORPSE_COUNT   = 1; // corpses listed in an ask; the server asks per corpse
+	static constexpr uint8  TOB_ADVLOOT_COIN_RECEIVED      = 1; // the coin message is shown to the player
+
+	// the body when the packet is exactly one T, otherwise nullptr
+	template <typename T>
+	static const T *TOBAdvLootBody(const EQApplicationPacket *in)
+	{
+		return in->size == sizeof(T) ? reinterpret_cast<const T *>(in->pBuffer) : nullptr;
+	}
+
+	static std::string TOBAdvLootName(const char *name, size_t field_size)
+	{
+		return std::string(name, strnlen(name, field_size));
+	}
+
+	ENCODE(OP_AdvLoot)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		SerializeBuffer buf;
+		bool valid = in->size >= sizeof(uint16);
+		const uint16 subtype = valid ? in->ReadUInt16(0) : 0;
+
+		switch (subtype) {
+		case AdvLootClearPending: {
+			auto b = TOBAdvLootBody<AdvLootClearPending_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->corpse_id);
+			buf.WriteUInt64(b->item_id);
+			buf.WriteUInt32(0);
+			break;
+		}
+		case AdvLootCoin: {
+			auto b = TOBAdvLootBody<AdvLootCoin_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt8(b->split);
+			buf.WriteUInt64(b->copper);
+			buf.WriteUInt8(TOB_ADVLOOT_COIN_RECEIVED);
+			buf.WriteUInt32(0); // no bonus suffix
+			break;
+		}
+		case AdvLootLootResult: {
+			auto b = TOBAdvLootBody<AdvLootResult_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt16(b->result);
+			buf.WriteUInt32(TOB_ADVLOOT_RESULT_ENTRY_COUNT);
+			buf.WriteUInt32(b->sequence);
+			buf.WriteUInt8(0);
+			break;
+		}
+		case AdvLootGive: {
+			auto b = TOBAdvLootBody<AdvLootGiveNotice_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt32(b->corpse_id);
+			buf.WriteUInt64(b->item_id);
+			buf.WriteUInt16(b->quantity);
+			buf.WriteUInt8(b->leave);
+			buf.WriteString(TOBAdvLootName(b->player_name, sizeof(b->player_name)));
+			break;
+		}
+		case AdvLootAsk: {
+			auto b = TOBAdvLootBody<AdvLootAskNotice_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt64(b->item_id);
+			buf.WriteUInt32(b->state);
+			buf.WriteUInt8(0);
+			buf.WriteUInt32(b->time_left);
+			buf.WriteUInt32(TOB_ADVLOOT_ASK_CORPSE_COUNT);
+			buf.WriteUInt32(b->corpse_id);
+			buf.WriteUInt32(b->quantity);
+			break;
+		}
+		case AdvLootState: {
+			auto b = TOBAdvLootBody<AdvLootStateNotice_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt32(b->time_left);
+			buf.WriteUInt32(b->state);
+			buf.WriteUInt8(0);
+			break;
+		}
+		case AdvLootRollResult: {
+			if (in->size < sizeof(AdvLootRollResult_Struct)) {
+				valid = false;
+				break;
+			}
+			auto b = reinterpret_cast<const AdvLootRollResult_Struct *>(in->pBuffer);
+			if (in->size != sizeof(AdvLootRollResult_Struct) + uint64(b->roller_count) * sizeof(AdvLootRoller_Struct)) {
+				valid = false;
+				break;
+			}
+			auto rollers = reinterpret_cast<const AdvLootRoller_Struct *>(in->pBuffer + sizeof(AdvLootRollResult_Struct));
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt32(b->best_choice);
+			buf.WriteUInt8(0);
+			buf.WriteUInt16(b->roller_count);
+			for (uint16 i = 0; i < b->roller_count; ++i) {
+				buf.WriteUInt16(rollers[i].roll);
+				buf.WriteString(TOBAdvLootName(rollers[i].name, sizeof(rollers[i].name)));
+			}
+			break;
+		}
+		case AdvLootSync: {
+			auto b = TOBAdvLootBody<AdvLootSyncReply_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			// no corpses, no transactions, no choices; the corpses follow one by one
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(0);
+			buf.WriteString(TOBAdvLootName(b->master_looter_name, sizeof(b->master_looter_name)));
+			buf.WriteUInt32(0);
+			buf.WriteUInt8(0);
+			buf.WriteUInt8(0);
+			break;
+		}
+		default:
+			valid = false;
+			break;
+		}
+
+		if (!valid) {
+			LogNetcode("[{}] Malformed OP_AdvLoot subtype [{}] ({} bytes), dropped", __FUNCTION__, subtype, in->size);
+			delete in;
+			return;
+		}
+
+		auto outapp = new EQApplicationPacket(OP_AdvLoot, std::move(buf));
+		delete in;
+		dest->FastQueuePacket(&outapp, ack_req);
+	}
+
+	ENCODE(OP_AdvLootMasterLooter)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		auto b = TOBAdvLootBody<AdvLootMasterLooter_Struct>(in);
+		if (!b) {
+			LogNetcode("[{}] Malformed OP_AdvLootMasterLooter ({} bytes), dropped", __FUNCTION__, in->size);
+			delete in;
+			return;
+		}
+
+		SerializeBuffer buf;
+		buf.WriteUInt32(0);
+		buf.WriteString(TOBAdvLootName(b->name, sizeof(b->name)));
+
+		auto outapp = new EQApplicationPacket(OP_AdvLootMasterLooter, std::move(buf));
+		delete in;
+		dest->FastQueuePacket(&outapp, ack_req);
+	}
+
+	// Client to server: the layout depends on the subtype. A request too short for its subtype is invalidated;
+	// subtypes the server has no handler for are passed on with the fields zero.
+	DECODE(OP_AdvLoot)
+	{
+		DECODE_LENGTH_ATLEAST(structs::AdvLootSubtype_Struct);
+
+		const unsigned char *buf  = __packet->pBuffer;
+		const size_t         size = __packet->size;
+		const uint16 wire_subtype = reinterpret_cast<const structs::AdvLootSubtype_Struct *>(buf)->subtype;
+
+		AdvLootRequest_Struct request{};
+		bool valid = true;
+
+		switch (static_cast<structs::TOBAdvLootSubtype>(wire_subtype)) {
+		case structs::TOBAdvLootSubtype::Sync:
+			request.subtype = AdvLootSync;
+			break;
+		case structs::TOBAdvLootSubtype::Leave: {
+			valid = size >= sizeof(structs::AdvLootLeave_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootLeave_Struct *>(buf);
+				request.subtype   = AdvLootLeave;
+				request.item_id   = static_cast<uint32>(eq->item_id); // the client sends 64 bits; item ids fit in 32
+				request.corpse_id = eq->corpse_id;
+				request.quantity  = eq->quantity;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Loot: {
+			valid = size >= sizeof(structs::AdvLootLoot_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootLoot_Struct *>(buf);
+				request.subtype   = AdvLootLoot;
+				request.item_id   = static_cast<uint32>(eq->item_id);
+				request.corpse_id = eq->corpse_id;
+				request.quantity  = eq->quantity;
+				request.sequence  = eq->sequence;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Choice: {
+			valid = size >= sizeof(structs::AdvLootChoice_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootChoice_Struct *>(buf);
+				request.subtype        = AdvLootChoice;
+				request.transaction_id = eq->transaction_id;
+				request.corpse_id      = eq->corpse_id;
+				request.item_id        = static_cast<uint32>(eq->item_id);
+				request.choice         = eq->choice;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Ask: {
+			valid = size >= sizeof(structs::AdvLootAsk_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootAsk_Struct *>(buf);
+				request.subtype        = AdvLootAsk;
+				request.transaction_id = eq->transaction_id;
+				request.item_id        = static_cast<uint32>(eq->item_id);
+				request.state          = eq->state;
+				request.corpse_id      = eq->corpse_id;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Give: {
+			// the player name follows the fixed part
+			valid = size >= sizeof(structs::AdvLootGive_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootGive_Struct *>(buf);
+				request.subtype        = AdvLootGive;
+				request.transaction_id = eq->transaction_id;
+				request.corpse_id      = eq->corpse_id;
+				request.item_id        = static_cast<uint32>(eq->item_id);
+				request.quantity       = eq->quantity;
+				request.leave          = eq->leave != 0 ? 1 : 0;
+
+				std::string player_name;
+				__packet->SetReadPosition(sizeof(structs::AdvLootGive_Struct));
+				__packet->ReadString(player_name, TOB_NAME_MAX_CHARS);
+				valid = !__packet->ReadError(); // an unterminated name is malformed
+				strn0cpy(request.player_name, player_name.c_str(), sizeof(request.player_name));
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::State: {
+			valid = size >= sizeof(structs::AdvLootState_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootState_Struct *>(buf);
+				request.subtype        = AdvLootState;
+				request.transaction_id = eq->transaction_id;
+				request.state          = eq->state;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Roll: {
+			valid = size >= sizeof(structs::AdvLootRoll_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootRoll_Struct *>(buf);
+				request.subtype        = AdvLootRoll;
+				request.transaction_id = eq->transaction_id;
+			}
+			break;
+		}
+		default:
+			request.subtype = wire_subtype;
+			break;
+		}
+
+		if (!valid) {
+			LogNetcode("TOB OP_AdvLoot subtype [{}] too short ([{}] bytes)", wire_subtype, size);
+			__packet->SetOpcode(OP_Unknown);
+			return;
+		}
+
+		delete[] __packet->pBuffer;
+		__packet->size    = sizeof(AdvLootRequest_Struct);
+		__packet->pBuffer = new unsigned char[__packet->size];
+		memcpy(__packet->pBuffer, &request, sizeof(request));
+	}
+
+	DECODE(OP_AdvLootMisc)
+	{
+		DECODE_LENGTH_ATLEAST(structs::AdvLootSubtype_Struct);
+
+		const unsigned char *buf  = __packet->pBuffer;
+		const size_t         size = __packet->size;
+		const uint16 wire_subtype = reinterpret_cast<const structs::AdvLootSubtype_Struct *>(buf)->subtype;
+
+		AdvLootMisc_Struct request{};
+
+		if (wire_subtype == static_cast<uint16>(structs::TOBAdvLootMiscSubtype::FreeGrab)) {
+			if (size < sizeof(structs::AdvLootMiscFreeGrab_Struct)) {
+				LogNetcode("TOB OP_AdvLootMisc free grab too short ([{}] bytes)", size);
+				__packet->SetOpcode(OP_Unknown);
+				return;
+			}
+
+			auto eq = reinterpret_cast<const structs::AdvLootMiscFreeGrab_Struct *>(buf);
+			request.subtype        = AdvLootMiscFreeGrab;
+			request.transaction_id = eq->transaction_id;
+			request.corpse_id      = eq->corpse_id;
+		}
+		else {
+			request.subtype = wire_subtype; // no handler on the server
+		}
+
+		delete[] __packet->pBuffer;
+		__packet->size    = sizeof(AdvLootMisc_Struct);
+		__packet->pBuffer = new unsigned char[__packet->size];
+		memcpy(__packet->pBuffer, &request, sizeof(request));
+	}
 
 	ENCODE(OP_AltCurrency)
 	{
@@ -5569,6 +6491,22 @@ namespace TOB
 		FINISH_ENCODE();
 	}
 
+	// The client renames its own spawn by the name at +0 and only when byte +0xc1 is set
+	ENCODE(OP_MobRename)
+	{
+		ENCODE_LENGTH_EXACT(MobRename_Struct);
+		SETUP_DIRECT_ENCODE(MobRename_Struct, structs::MobRename_Struct);
+
+		strn0cpy(eq->old_name, emu->old_name, sizeof(eq->old_name));
+		strn0cpy(eq->old_name_again, emu->old_name_again, sizeof(eq->old_name_again));
+		strn0cpy(eq->new_name, emu->new_name, sizeof(eq->new_name));
+		eq->unknown192 = 0;
+		eq->rename     = 1;
+		OUT(unknown196);
+
+		FINISH_ENCODE();
+	}
+
 	ENCODE(OP_PetitionUpdate)
 	{
 		ENCODE_LENGTH_EXACT(PetitionUpdate_Struct);
@@ -5585,6 +6523,47 @@ namespace TOB
 		eq->unknown180 = 0;
 
 		FINISH_ENCODE();
+	}
+
+	// GM petition queue: the client copies the body into the
+	// window record without a size check, so it must be exactly the 2220-byte TOB record
+	ENCODE(OP_PetitionCheckout)
+	{
+		ENCODE_LENGTH_EXACT(Petition_Struct);
+		SETUP_DIRECT_ENCODE(Petition_Struct, structs::Petition_Struct);
+
+		OUT(petnumber);
+		OUT(urgency);
+		strn0cpy(eq->accountid, emu->accountid, sizeof(eq->accountid));
+		strn0cpy(eq->lastgm, emu->lastgm, sizeof(eq->lastgm));
+		OUT(zone);
+		strn0cpy(eq->charname, emu->charname, sizeof(eq->charname));
+		OUT(charlevel);
+		OUT(charclass);
+		OUT(charrace);
+		OUT(checkouts);
+		OUT(unavail);
+		eq->senttime = static_cast<uint32>(emu->senttime);
+		strn0cpy(eq->petitiontext, emu->petitiontext, sizeof(eq->petitiontext));
+		strn0cpy(eq->gmtext, emu->gmtext, sizeof(eq->gmtext));
+
+		FINISH_ENCODE();
+	}
+
+	// the client prints the body as a C string; the server sends strlen(message) bytes, so add the NUL
+	ENCODE(OP_MultiLineMsg)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		const size_t len = strnlen(reinterpret_cast<const char *>(in->pBuffer), in->size);
+		SerializeBuffer buf;
+		TOBWriteBytes(buf, in->pBuffer, len);
+		buf.WriteUInt8(0);
+
+		auto outapp = new EQApplicationPacket(OP_MultiLineMsg, std::move(buf));
+		dest->FastQueuePacket(&outapp, ack_req);
+		safe_delete(in);
 	}
 
 	// guild tribute: S2C layouts grew a u64 guild id / 4 bytes of padding
@@ -5928,7 +6907,7 @@ namespace TOB
 		SETUP_DIRECT_ENCODE(MaxCharacters_Struct, structs::MaxCharacters_Struct);
 
 		*eq = {0};
-		eq->total_character_slots = 8;
+		eq->total_character_slots = emu->max_chars; // server limit (CharacterCreationLimit)
 		eq->marketplace_character_slots = 0;
 		eq->unknown008 = -1;
 		eq->head_start_button = 0;
@@ -5980,15 +6959,15 @@ namespace TOB
 		eq->entries[21] = 1;  // Ornament
 		eq->entries[22] = 0;  // HeroicCharacter
 		eq->entries[23] = 0;  // AutoGrantAA
-		eq->entries[24] = 0;  // MountKeyRingSlots
-		eq->entries[25] = 0;  // IllusionKeyRingSlots
-		eq->entries[26] = 0;  // FamiliarKeyRingSlots
+		eq->entries[24] = TOBKeyRingSlots(EQ::invslot::KeyRingMount); // MountKeyRingSlots
+		eq->entries[25] = TOBKeyRingSlots(EQ::invslot::KeyRingIllusion); // IllusionKeyRingSlots
+		eq->entries[26] = TOBKeyRingSlots(EQ::invslot::KeyRingFamiliar); // FamiliarKeyRingSlots
 		eq->entries[27] = 0;  // FamiliarAutoLeave
-		eq->entries[28] = 0;  // HeroForgeKeyRingSlots
+		eq->entries[28] = TOBKeyRingSlots(EQ::invslot::KeyRingHeroForge); // HeroForgeKeyRingSlots
 		eq->entries[29] = 0;  // DragonHoardSlots
-		eq->entries[30] = 0;  // TeleportKeyRingSlots
+		eq->entries[30] = TOBKeyRingSlots(EQ::invslot::KeyRingTeleportation); // TeleportKeyRingSlots
 		eq->entries[31] = 0;  // PersonalDepotSlots
-		eq->entries[32] = 0;
+		eq->entries[32] = TOBKeyRingSlots(EQ::invslot::KeyRingActivatedItems); // ActivatedKeyRingSlots
 
 		FINISH_ENCODE();
 	}
@@ -7267,7 +8246,7 @@ namespace TOB
 			*/
 
 			buffer.WriteUInt32(emu->PlayerState);
-			buffer.WriteUInt32(0);
+			buffer.WriteUInt32(emu->npc_tint_id); // NpcTintIndex (npc_types.armortint_id)
 			buffer.WriteUInt32(0);
 			buffer.WriteUInt32(0);
 
@@ -7861,42 +8840,44 @@ namespace TOB
 
 	DECODE(OP_ChannelMessage)
 	{
-		unsigned char* __eq_buffer = __packet->pBuffer;
+		// ToB: cstr sender, cstr target, 8 unknown bytes, u32 language, u32 channel, 5 unknown bytes, u32 skill,
+		// cstr message (client limit about 11k; may be unterminated at the end of the packet), then 15 trailing bytes
+		// (see ENCODE).
+		constexpr uint32 ChannelMessageGapBeforeLanguage = 8;
+		constexpr uint32 ChannelMessageGapBeforeSkill    = 5;
 
-		char* InBuffer = (char*)__eq_buffer;
+		unsigned char *__eq_buffer = __packet->pBuffer;
+		const uint32  in_size      = __packet->size;
+		__packet->SetReadPosition(0);
 
-		char Sender[64];
-		char Target[64];
+		std::string sender, target;
+		__packet->ReadString(sender, sizeof(ChannelMessage_Struct::sender) - 1);
+		__packet->ReadString(target, sizeof(ChannelMessage_Struct::targetname) - 1);
+		__packet->ReadSkip(ChannelMessageGapBeforeLanguage);
+		const uint32 language = __packet->ReadUInt32();
+		const uint32 channel  = __packet->ReadUInt32();
+		__packet->ReadSkip(ChannelMessageGapBeforeSkill);
+		const uint32 skill = __packet->ReadUInt32();
+		if (__packet->ReadError()) {
+			LogNetcode("TOB::DECODE(OP_ChannelMessage) malformed packet size [{}]", in_size);
+			__packet->SetOpcode(OP_Unknown);
+			return;
+		}
 
-		VARSTRUCT_DECODE_STRING(Sender, InBuffer);
-		VARSTRUCT_DECODE_STRING(Target, InBuffer);
-
-		//4 empty bytes before language
-		InBuffer += 8;
-
-		uint32 Language = VARSTRUCT_DECODE_TYPE(uint32, InBuffer);
-		uint32 Channel = VARSTRUCT_DECODE_TYPE(uint32, InBuffer);
-
-		InBuffer += 5;
-
-		uint32 Skill = VARSTRUCT_DECODE_TYPE(uint32, InBuffer);
-
-		// this has a size limit of 11k in the client
-		std::string old_message = InBuffer;
+		const char *message_start = reinterpret_cast<const char *>(__eq_buffer + __packet->GetReadPosition());
+		std::string old_message(message_start, strnlen(message_start, __packet->ReadRemaining()));
 		std::string new_message;
 		TOBToServerConvertLinks(new_message, old_message);
 
-		// there are 15 bytes after this, part of which is an unk string, check the ENCODE for the layout
-
-		__packet->size = sizeof(ChannelMessage_Struct) + new_message.length() + 1;
+		__packet->size    = sizeof(ChannelMessage_Struct) + new_message.length() + 1;
 		__packet->pBuffer = new unsigned char[__packet->size];
-		ChannelMessage_Struct* emu = (ChannelMessage_Struct*)__packet->pBuffer;
+		ChannelMessage_Struct *emu = (ChannelMessage_Struct *) __packet->pBuffer;
 
-		strn0cpy(emu->targetname, Target, sizeof(emu->targetname));
-		strn0cpy(emu->sender, Sender, sizeof(emu->sender));
-		emu->language = Language;
-		emu->chan_num = Channel;
-		emu->skill_in_language = Skill;
+		strn0cpy(emu->targetname, target.c_str(), sizeof(emu->targetname));
+		strn0cpy(emu->sender, sender.c_str(), sizeof(emu->sender));
+		emu->language          = language;
+		emu->chan_num          = channel;
+		emu->skill_in_language = skill;
 		strcpy(emu->message, new_message.c_str());
 
 		delete[] __eq_buffer;
@@ -8102,6 +9083,39 @@ namespace TOB
 		emu->damage = static_cast<uint32>(eq->damage);
 		IN(dmgtype);
 		emu->constant = 0xFFFF;
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_FellowshipAction)
+	{
+		DECODE_LENGTH_EXACT(structs::FellowshipAction_Struct);
+
+		const auto in = reinterpret_cast<const structs::FellowshipAction_Struct *>(__packet->pBuffer);
+		if (strnlen(in->text, sizeof(in->text)) >= sizeof(in->text)) {
+			LogNetcode("TOB::DECODE(OP_FellowshipAction) unterminated text, action [{}]", in->action);
+			__packet->SetOpcode(OP_Unknown);
+			return;
+		}
+
+		SETUP_DIRECT_DECODE(FellowshipAction_Struct, structs::FellowshipAction_Struct);
+
+		IN(action);
+		emu->target_character_id = eq->target_guid.Id;
+		emu->fellowship_id       = eq->fellowship_guid.Id;
+		IN(campfire_type);
+		strn0cpy(emu->motd, eq->text, sizeof(emu->motd));
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_FellowshipCampfireListRequest)
+	{
+		DECODE_LENGTH_EXACT(structs::FellowshipCampfireListRequest_Struct);
+		SETUP_DIRECT_DECODE(FellowshipCampfireListRequest_Struct, structs::FellowshipCampfireListRequest_Struct);
+
+		IN(only_usable);
+		IN(category);
 
 		FINISH_DIRECT_DECODE();
 	}
@@ -8444,6 +9458,19 @@ namespace TOB
 		FINISH_DIRECT_DECODE();
 	}
 
+	DECODE(OP_AltCurrencyReclaim)
+	{
+		DECODE_LENGTH_EXACT(structs::AltCurrencyReclaim_Struct);
+		SETUP_DIRECT_DECODE(AltCurrencyReclaim_Struct, structs::AltCurrencyReclaim_Struct);
+
+		IN(currency_id);
+		IN(unknown004);
+		IN(count);
+		IN(reclaim_flag);
+
+		FINISH_DIRECT_DECODE();
+	}
+
 	DECODE(OP_AltCurrencySell)
 	{
 		DECODE_LENGTH_EXACT(structs::AltCurrencySellItem_Struct);
@@ -8565,26 +9592,31 @@ namespace TOB
 
 	DECODE(OP_VetClaimRequest)
 	{
-		// ToB: lenstr name, u32 claim_id, u8, u32 n, n x {u32,u32}, u32 action  (same object as VetClaimReply)
+		// ToB: lenstr name, u32 unknown, u8 claim, u32 n, n x {u32 claim_id, u32 count}, u32 action  (same object as
+		// VetClaimReply). unknown is not the claim id (Live sends 0): the claim is pairs[0]; n == 0 is a list refresh.
+		constexpr size_t VeteranClaimPairSize = 2 * sizeof(uint32); // {u32 claim_id, u32 count}
+		constexpr uint32 NoVeteranClaim       = 0xFFFFFFFF;         // claim id when the request names no claim
+
 		const uint32 size = __packet->size;
 		__packet->SetReadPosition(0);
 
-		uint32 claim_id = 0, action = 0;
+		uint32 claim_id = NoVeteranClaim, action = 0;
 		std::string name;
 		__packet->ReadLengthString(name);
 		if (name.size() > TOB_NAME_MAX_CHARS) {
 			name.resize(TOB_NAME_MAX_CHARS);
 		}
+		__packet->ReadUInt32(); // unknown
 		bool ok = !__packet->ReadError();
-		if (ok) {
-			claim_id = __packet->ReadUInt32();
-			ok       = !__packet->ReadError();
-		}
 		if (ok && __packet->ReadRemaining() > 0) {
 			__packet->ReadSkip(1); // u8
 			const uint32 n = __packet->ReadUInt32();
-			if (!__packet->ReadError() && n <= __packet->ReadRemaining() / 8) {
-				__packet->ReadSkip(n * 8);
+			if (!__packet->ReadError() && n <= __packet->ReadRemaining() / VeteranClaimPairSize) {
+				if (n >= 1) {
+					claim_id = __packet->ReadUInt32(); // pairs[0].claim_id
+					__packet->ReadSkip(sizeof(uint32)); // pairs[0].count
+					__packet->ReadSkip((n - 1) * VeteranClaimPairSize);
+				}
 				action = __packet->ReadUInt32();
 			}
 		}
@@ -8641,17 +9673,34 @@ namespace TOB
 	DECODE(OP_MarkRaidNPC) { TOBMarkToLeadershipAbility(__packet, RaidLeadershipAbility_MarkNPC); }
 	DECODE(OP_MarkNPC) { TOBMarkToLeadershipAbility(__packet, GroupLeadershipAbility_MarkNPC); }
 
+	// /inspectbuffs [mine] sends one byte (1 = only buffs I cast) on its own opcode
+	DECODE(OP_InspectBuffs)
+	{
+		DECODE_LENGTH_EXACT(structs::InspectBuffsRequest_Struct);
+		SETUP_DIRECT_DECODE(InspectBuffsRequest_Struct, structs::InspectBuffsRequest_Struct);
+
+		emu->only_mine = eq->only_mine == 1 ? 1 : 0;
+
+		FINISH_DIRECT_DECODE();
+	}
+
 	DECODE(OP_FindPersonRequest)
 	{
 		DECODE_LENGTH_EXACT(structs::FindPersonRequest_Struct);
-		SETUP_DIRECT_DECODE(FindPersonRequest_Struct, structs::FindPersonRequest_Struct);
+		SETUP_DIRECT_DECODE(FindPersonRequestEx_Struct, structs::FindPersonRequest_Struct);
 
-		// Only request_type 1 refers to a spawn from OP_SendFindableNPCs (client sends id & 0xffff). Other
-		// types (find-list ids, zone connections, locations) aren't supported yet: id 0 gives an empty reply.
-		emu->npc_id = (eq->request_type == 1) ? static_cast<uint32>(eq->id) : 0;
-		IN(client_pos.x);
-		IN(client_pos.y);
-		IN(client_pos.z);
+		// Only FindPersonRequestSpawn refers to a spawn from OP_SendFindableNPCs (client sends id & 0xffff).
+		// ZonePoint and Location are zone connection rows (zone point number / destination); other types give
+		// an empty reply.
+		emu->request.npc_id = (eq->request_type == FindPersonRequestSpawn) ? static_cast<uint32>(eq->id) : 0;
+		emu->request.client_pos.x = eq->client_pos.x;
+		emu->request.client_pos.y = eq->client_pos.y;
+		emu->request.client_pos.z = eq->client_pos.z;
+		IN(request_type);
+		emu->zone_point_number = (eq->request_type == FindPersonRequestZonePoint) ? static_cast<uint32>(eq->id) : 0;
+		IN(dest.x);
+		IN(dest.y);
+		IN(dest.z);
 
 		FINISH_DIRECT_DECODE();
 	}
@@ -8667,6 +9716,35 @@ namespace TOB
 		for (int i = 0; i < 100; ++i) {
 			IN(skills[i]);
 		}
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_GMSummon)
+	{
+		DECODE_LENGTH_EXACT(structs::GMSummon_Struct);
+		SETUP_DIRECT_DECODE(GMSummon_Struct, structs::GMSummon_Struct);
+
+		strn0cpy(emu->charname, eq->charname, sizeof(emu->charname));
+		strn0cpy(emu->gmname, eq->gmname, sizeof(emu->gmname));
+		emu->success = eq->success;
+		IN(zoneID);
+		IN(y);
+		IN(x);
+		IN(z);
+		IN(unknown2);
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_GroupCancelInvite)
+	{
+		DECODE_LENGTH_EXACT(structs::GroupCancel_Struct);
+		SETUP_DIRECT_DECODE(GroupCancel_Struct, structs::GroupCancel_Struct);
+
+		memcpy(emu->name1, eq->name1, sizeof(emu->name1));
+		memcpy(emu->name2, eq->name2, sizeof(emu->name2));
+		IN(toggle);
 
 		FINISH_DIRECT_DECODE();
 	}
@@ -8822,15 +9900,102 @@ namespace TOB
 
 		Log(Logs::Detail, Logs::Netcode, "TOB::DECODE(OP_MoveItem)");
 
-		// general slots 11/12 (and bags in them) don't exist server-side: reject the move (invslot::SLOT_REJECT)
-		auto tob_extra_general = [](const structs::InventorySlot_Struct &s) {
-			return s.Type == invtype::typePossessions &&
+		// ToB has slots the server doesn't: general 11/12, shared bank past the second slot, and the bags in them.
+		// TOBToServerSlot maps them to SLOT_INVALID, which Client::SwapItem treats as "destroy the cursor item".
+		// Send SLOT_REJECT instead so the move is refused (the item stays on the cursor).
+		auto tob_extra_slot = [](const structs::InventorySlot_Struct &s) {
+			const bool extra_general = s.Type == invtype::typePossessions &&
 				(s.Slot == invslot::slotGeneral11 || s.Slot == invslot::slotGeneral12);
+			const bool unmapped_storage = (s.Type == invtype::typeBank || s.Type == invtype::typeSharedBank) &&
+				s.Slot != invslot::SLOT_INVALID && TOBToServerSlot(s) == static_cast<uint32>(EQ::invslot::SLOT_INVALID);
+			return extra_general || unmapped_storage;
 		};
 
-		emu->from_slot = tob_extra_general(eq->from_slot) ? invslot::SLOT_REJECT : TOBToServerSlot(eq->from_slot);
-		emu->to_slot   = tob_extra_general(eq->to_slot) ? invslot::SLOT_REJECT : TOBToServerSlot(eq->to_slot);
+		// key ring and stat slots that do not map (stat selection, bad index) must not read as "destroy" either
+		auto tob_unmapped_ring = [](const structs::InventorySlot_Struct &s) {
+			return s.Type >= invtype::typeMountKeyRingItems && s.Type <= invtype::typeViewModActivatedKeyRingItems &&
+				TOBToServerSlot(s) == static_cast<uint32>(EQ::invslot::SLOT_INVALID);
+		};
+
+		emu->from_slot = (tob_extra_slot(eq->from_slot) || tob_unmapped_ring(eq->from_slot)) ? invslot::SLOT_REJECT : TOBToServerSlot(eq->from_slot);
+		emu->to_slot   = (tob_extra_slot(eq->to_slot) || tob_unmapped_ring(eq->to_slot)) ? invslot::SLOT_REJECT : TOBToServerSlot(eq->to_slot);
 		IN(number_in_stack);
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	// GM petition queue: check-in sends the record header + gmtext as a C string (variable length)
+	DECODE(OP_PetitionCheckIn)
+	{
+		const size_t wire_size = __packet->size;
+		if (wire_size <= structs::PetitionCheckInHeaderSize) {
+			LogNetcode("Wrong size on incoming [{}] (TOB petition check-in): Got [{}], expected more than [{}]",
+				opcodes->EmuToName(__packet->GetOpcode()), wire_size, structs::PetitionCheckInHeaderSize);
+			__packet->SetOpcode(OP_Unknown);
+			return;
+		}
+		SETUP_DIRECT_DECODE(Petition_Struct, structs::Petition_Struct);
+
+		IN(petnumber);
+		IN(urgency);
+		strn0cpy(emu->accountid, eq->accountid, sizeof(emu->accountid));
+		strn0cpy(emu->lastgm, eq->lastgm, sizeof(emu->lastgm));
+		IN(zone);
+		strn0cpy(emu->charname, eq->charname, sizeof(emu->charname));
+		IN(charlevel);
+		IN(charclass);
+		IN(charrace);
+		IN(checkouts);
+		IN(unavail);
+		emu->senttime = eq->senttime;
+		strn0cpy(emu->petitiontext, eq->petitiontext, sizeof(emu->petitiontext));
+
+		const char *gm = reinterpret_cast<const char *>(__eq_buffer) + structs::PetitionCheckInHeaderSize;
+		size_t gm_len = strnlen(gm, std::min(wire_size - structs::PetitionCheckInHeaderSize, sizeof(emu->gmtext) - 1));
+		memcpy(emu->gmtext, gm, gm_len);
+		emu->gmtext[gm_len] = '\0';
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	// delete / resolve send only the u32 petition id; the handler wants a PetitionUpdate_Struct
+	DECODE(OP_PetitionDelete)
+	{
+		DECODE_LENGTH_EXACT(uint32);
+		SETUP_DIRECT_DECODE(PetitionUpdate_Struct, uint32);
+
+		emu->petnumber = *eq;
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_PetitionResolve)
+	{
+		DECODE_LENGTH_EXACT(uint32);
+		SETUP_DIRECT_DECODE(PetitionUpdate_Struct, uint32);
+
+		emu->petnumber = *eq;
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_PickZone)
+	{
+		DECODE_LENGTH_EXACT(structs::PickZone_Struct);
+		SETUP_DIRECT_DECODE(PickZone_Struct, structs::PickZone_Struct);
+
+		emu->session_id   = static_cast<int64>(eq->session_id);
+		emu->selection_id = static_cast<int32>(eq->selection_id);
+
+		FINISH_DIRECT_DECODE();
+	}
+
+	DECODE(OP_TradeSkillRecipeInspect)
+	{
+		DECODE_LENGTH_EXACT(structs::TradeSkillRecipeInspect_Struct);
+		SETUP_DIRECT_DECODE(TradeSkillRecipeInspect_Struct, structs::TradeSkillRecipeInspect_Struct);
+
+		IN(recipe_id);
 
 		FINISH_DIRECT_DECODE();
 	}
@@ -8869,13 +10034,12 @@ namespace TOB
 		DECODE_LENGTH_EXACT(structs::RecipeAutoCombine_CS_Struct);
 		SETUP_DIRECT_DECODE(RecipeAutoCombine_Struct, structs::RecipeAutoCombine_CS_Struct);
 
-		// For world containers the recipe id arrives at eq[+32] and eq[+4] is 0. Use eq[+4] when the client
-		// fills it, otherwise eq[+32]; container type comes from con_type (eq[+0]).
-		const bool recipe_at_32 = eq->recipe_id == 0;
-		emu->object_type = recipe_at_32 ? eq->con_type : eq->object_type;
+		// The recipe id is always at eq[+32] (struct field object_type); eq[+4] (recipe_id) is the container
+		// object's id, 0 for a world container. Container type comes from con_type (eq[+0]).
+		emu->object_type = eq->con_type;
 		IN(some_id);
 		emu->unknown1   = TOBToServerSlot(eq->container_slot);
-		emu->recipe_id  = recipe_at_32 ? eq->object_type : eq->recipe_id;
+		emu->recipe_id  = eq->object_type;
 		emu->reply_code = 0;  // junk in client request; server overwrites in reply
 
 		FINISH_DIRECT_DECODE();
@@ -9305,7 +10469,7 @@ namespace TOB
 		buffer.WriteUInt8(0); //unsupported atm
 
 		//bool Tradeskills;
-		buffer.WriteUInt8(0); //unsupported atm
+		buffer.WriteUInt8(item->Tradeskills ? 1 : 0);
 
 		//s8 SvCold;
 		//s8 SvDisease;
@@ -9848,34 +11012,50 @@ namespace TOB
 		case ItemPacketLoot:
 			slot_id = ServerToTOBCorpseSlot(slot_id_in);
 			break;
+		case ItemPacketOverflow:
+			// the window does not read the slot, it lists everything sent with this packet type
+			slot_id.Type     = invtype::typeOverflow;
+			slot_id.Slot     = (slot_id_in >= EQ::invslot::OVERFLOW_BEGIN && slot_id_in <= EQ::invslot::OVERFLOW_END)
+				? slot_id_in - EQ::invslot::OVERFLOW_BEGIN : invslot::SLOT_INVALID;
+			slot_id.SubIndex = invbag::SLOT_INVALID;
+			slot_id.AugIndex = invaug::SOCKET_INVALID;
+			break;
 		default:
 			slot_id = ServerToTOBSlot(slot_id_in);
 			break;
 		}
 
+		// window items are found by the index below, so they never carry a merchant slot
+		const bool window_item   = packet_type == ItemPacketOverflow;
+		const bool merchant_item = inst->GetMerchantSlot() && !window_item;
+
 		//u32 slot_type;
-		buffer.WriteUInt32(inst->GetMerchantSlot() ? invtype::typeMerchant : slot_id.Type);
+		buffer.WriteUInt32(merchant_item ? invtype::typeMerchant : slot_id.Type);
 		//s16 main_slot;
 		//s16 sub_slot;
 		//s16 aug_slot;
-		buffer.WriteInt16(inst->GetMerchantSlot() ? inst->GetMerchantSlot() : slot_id.Slot);
-		buffer.WriteInt16(inst->GetMerchantSlot() ? 0xffff : slot_id.SubIndex);
-		buffer.WriteInt16(inst->GetMerchantSlot() ? 0xffff : slot_id.AugIndex);
+		buffer.WriteInt16(merchant_item ? inst->GetMerchantSlot() : slot_id.Slot);
+		buffer.WriteInt16(merchant_item ? 0xffff : slot_id.SubIndex);
+		buffer.WriteInt16(merchant_item ? 0xffff : slot_id.AugIndex);
 
 		//u64 price;
 		buffer.WriteUInt64(inst->GetPrice());
 
 		//u32 MerchantQuantity;
-		buffer.WriteUInt32(inst->GetMerchantSlot() ? inst->GetMerchantCount() : 1);
+		buffer.WriteUInt32(merchant_item ? inst->GetMerchantCount() : 1);
 
 		//u32 ScriptIndex;
 		buffer.WriteUInt32(inst->IsScaling() ? (inst->GetExp() / 100) : 0);
 
 		//u64 MerchantSlot; = u32 instance_id + u32 parcel_item_id. The client echoes the high dword as
 		// ParcelRetrieve_Struct::parcel_item_id, so parcels need the item id there (was 0: retrieve failed)
-		uint64 merchant_slot = static_cast<uint32>(inst->GetMerchantSlot() ? inst->GetMerchantSlot() : inst->GetSerialNumber());
+		uint64 merchant_slot = static_cast<uint32>(merchant_item ? inst->GetMerchantSlot() : inst->GetSerialNumber());
 		if (packet_type == ItemPacketParcel) {
 			merchant_slot |= static_cast<uint64>(inst->GetID()) << 32;
+		}
+		// evolving items are found by their evolve unique id here (OP_EvolveItem updates, xp transfer window)
+		if (item->EvolvingItem && inst->GetEvolveUniqueID() && packet_type != ItemPacketParcel && packet_type != ItemPacketMerchant && !window_item) {
+			merchant_slot = inst->GetEvolveUniqueID();
 		}
 		buffer.WriteUInt64(merchant_slot);
 
@@ -9917,6 +11097,8 @@ namespace TOB
 
 		//EvoData evoData;
 		if (item->EvolvingItem > 0) {
+			inst->CalculateEvolveProgression();
+
 			//s32 GroupId;
 			buffer.WriteInt32(0);
 
@@ -9924,7 +11106,7 @@ namespace TOB
 			buffer.WriteInt32(item->EvolvingLevel);
 
 			//double EvolvingExpPct;
-			buffer.WriteDouble(0.0);
+			buffer.WriteDouble(inst->GetEvolveProgression());
 			
 			//s32 EvolvingMaxLevel;
 			buffer.WriteInt32(item->EvolvingMax);
@@ -10191,6 +11373,8 @@ namespace TOB
 			return structs::TOBAppearance::Pet;
 		case AppearanceType::Summoned:
 			return structs::TOBAppearance::Summoned;
+		case AppearanceType::Split:
+			return structs::TOBAppearance::Split;
 		case AppearanceType::SetType:
 			return structs::TOBAppearance::NPCName;
 		case AppearanceType::CancelSneakHide:
@@ -10215,6 +11399,10 @@ namespace TOB
 			return structs::TOBAppearance::GuildShow;
 		case AppearanceType::OfflineMode:
 			return structs::TOBAppearance::OfflineMode;
+		case AppearanceType::AdvancedLooting:
+			return structs::TOBAppearance::AdvancedLooting;
+		case AppearanceType::MasterLooterCandidate:
+			return structs::TOBAppearance::MasterLooterCandidate;
 		default:
 			return structs::TOBAppearance::None;
 		}
@@ -10257,6 +11445,8 @@ namespace TOB
 			return AppearanceType::Pet;
 		case structs::TOBAppearance::Summoned:
 			return AppearanceType::Summoned;
+		case structs::TOBAppearance::Split:
+			return AppearanceType::Split;
 		case structs::TOBAppearance::SetType:
 			return AppearanceType::NPCName;
 		case structs::TOBAppearance::CancelSneakHide:
@@ -10281,6 +11471,10 @@ namespace TOB
 			return AppearanceType::GuildShow;
 		case structs::TOBAppearance::OfflineMode:
 			return AppearanceType::OfflineMode;
+		case structs::TOBAppearance::AdvancedLooting:
+			return AppearanceType::AdvancedLooting;
+		case structs::TOBAppearance::MasterLooterCandidate:
+			return AppearanceType::MasterLooterCandidate;
 		default:
 			return AppearanceType::Die;
 		}
@@ -10372,6 +11566,11 @@ namespace TOB
 		else if (server_slot <= EQ::invslot::WORLD_END && server_slot >= EQ::invslot::WORLD_BEGIN) {
 			TOBSlot.Type = invtype::typeWorld;
 			TOBSlot.Slot = server_slot - EQ::invslot::WORLD_BEGIN;
+		}
+
+		else if (EQ::invslot::IsKeyRingSlot(server_slot)) {
+			TOBSlot.Type = invtype::KeyRingTypeFromIndex(EQ::invslot::KeyRingFromSlot(server_slot));
+			TOBSlot.Slot = EQ::invslot::KeyRingIndexFromSlot(server_slot);
 		}
 
 		Log(Logs::Detail, Logs::Netcode, fmt::format("Convert Server Slot {} to TOB Slot [{}, {}, {}, {}]",
@@ -10547,6 +11746,25 @@ namespace TOB
 		case invtype::typeGuildTribute: {
 			if (tob_slot.Slot >= invslot::SLOT_BEGIN && tob_slot.Slot < invtype::GUILD_TRIBUTE_SIZE) {
 				server_slot = EQ::invslot::GUILD_TRIBUTE_BEGIN + tob_slot.Slot;
+			}
+
+			break;
+		}
+		case invtype::typeMountKeyRingItems:
+		case invtype::typeIllusionKeyRingItems:
+		case invtype::typeFamiliarKeyRingItems:
+		case invtype::typeHeroForgeKeyRingItems:
+		case invtype::typeTeleportationKeyRingItems:
+		case invtype::typeActivatedKeyRingItems: {
+			// adding to a ring sends index -1: the server picks the first free index
+			const int ring = invtype::KeyRingIndexFromType(tob_slot.Type);
+			if (tob_slot.SubIndex == invbag::SLOT_INVALID) {
+				if (tob_slot.Slot == invslot::SLOT_INVALID) {
+					server_slot = EQ::invslot::KeyRingAppendSlot(ring);
+				}
+				else if (tob_slot.Slot >= 0 && tob_slot.Slot < EQ::invslot::KEYRING_RING_SIZE) {
+					server_slot = EQ::invslot::KeyRingSlot(ring, tob_slot.Slot);
+				}
 			}
 
 			break;
@@ -10766,6 +11984,8 @@ namespace TOB
 			return item::ItemPacketType::ItemPacketCharmUpdate;
 		case ItemPacketType::ItemPacketParcel:
 			return item::ItemPacketType::ItemPacketParcel;
+		case ItemPacketType::ItemPacketOverflow:
+			return item::ItemPacketType::ItemPacketOverflow;
 		default:
 			return item::ItemPacketType::ItemPacketInvalid;
 		}
@@ -10850,13 +12070,21 @@ namespace TOB
 
 	static inline int TOBToServerBuffSlot(int index)
 	{
+		// anything the server has no slot for maps past the end so server range checks reject it
+		const int invalid = EQ::spells::LONG_BUFFS + EQ::spells::SHORT_BUFFS + EQ::spells::DISC_BUFFS;
+		if (index < 0) {
+			return invalid;
+		}
 		// we're a disc
-		if (index >= spells::CLIENT_LONG_BUFFS + spells::CLIENT_SHORT_BUFFS)
-			return index - spells::CLIENT_LONG_BUFFS - spells::CLIENT_SHORT_BUFFS + EQ::spells::LONG_BUFFS +
-			EQ::spells::SHORT_BUFFS;
+		if (index >= spells::CLIENT_LONG_BUFFS + spells::CLIENT_SHORT_BUFFS) {
+			const int disc = index - spells::CLIENT_LONG_BUFFS - spells::CLIENT_SHORT_BUFFS;
+			return disc < EQ::spells::DISC_BUFFS ? disc + EQ::spells::LONG_BUFFS + EQ::spells::SHORT_BUFFS : invalid;
+		}
 		// we're a song
-		if (index >= spells::CLIENT_LONG_BUFFS)
-			return index - spells::CLIENT_LONG_BUFFS + EQ::spells::LONG_BUFFS;
+		if (index >= spells::CLIENT_LONG_BUFFS) {
+			const int song = index - spells::CLIENT_LONG_BUFFS;
+			return song < EQ::spells::SHORT_BUFFS ? song + EQ::spells::LONG_BUFFS : invalid;
+		}
 		// a long slot the server doesn't have (42..61): map past the end so server range checks reject it
 		if (index >= spells::LONG_BUFFS)
 			return EQ::spells::LONG_BUFFS + EQ::spells::SHORT_BUFFS + EQ::spells::DISC_BUFFS;
@@ -11029,7 +12257,10 @@ std::unique_ptr<EQApplicationPacket> BuffComponent::BuffDefinition(Mob* mob, con
 	affect->entity_id = mob->GetID();
 	affect->unknown004 = 0;
 	affect->slot_id = ServerToPatchBuffSlot(slot);
-	affect->buff_fade = fade ? 1 : 2; // 1 is remove, 2 is modify, 3 is add (only seen 1 and 2 sent)
+	// 1 is remove (by spell id), 2 only updates a slot that already has this spell, 3 writes the affect at
+	// slot_id (add or update). Use 3 so the client's local affect array matches our slots; the buff window
+	// won't send a remove request for a slot it has nothing in.
+	affect->buff_fade = fade ? 1 : 3;
 
 	memset(&affect->affect, 0, sizeof(affect->affect));
 
@@ -11119,6 +12350,35 @@ std::unique_ptr<EQApplicationPacket> BuffComponent::RefreshBuffs(EmuOpcode opcod
 }
 
 bool BuffComponent::NeedsWearMessage() const { return false; }
+
+bool BuffComponent::NeedsBuffDefinitionsOnRefresh() const { return true; }
+
+// The client only rewrites a buff button's tooltip while the button is listed in the window, and it unlists
+// the button before clearing it, so a removed buff leaves its last "<spell> (<time>)" tooltip on the empty
+// button. Sending the slot once more with the spell and 0 time first makes the client blank the tooltip.
+std::unique_ptr<EQApplicationPacket> BuffComponent::BuffRemovePrelude(Mob* mob, const Buffs_Struct& buff,
+	uint32_t slot) const
+{
+	if (buff.spellid <= 1 || slot >= mob->GetMaxTotalSlots()) {
+		return nullptr;
+	}
+
+	SerializeBuffer buffer;
+
+	buffer.WriteUInt32(mob->GetID());
+	buffer.WriteInt32(0);								// tic timer must be 0, the client adds it to the time left
+	buffer.WriteUInt8(0);								// single buff
+	buffer.WriteUInt16(1);
+	buffer.WriteUInt32(ServerToPatchBuffSlot(slot));
+	buffer.WriteInt32(buff.spellid);					// still valid, so the button stays listed
+	buffer.WriteUInt32(0);								// no time left, so the tooltip is cleared
+	buffer.WriteUInt32(buff.hit_number);
+	buffer.WriteString(buff.caster_name);
+	buffer.WriteUInt8(0);								// self buff window
+	buffer.WriteUInt8(0);								// bBuffTimersOnHold
+
+	return std::make_unique<EQApplicationPacket>(OP_RefreshBuffs, std::move(buffer));
+}
 
 // 0 = self buff window, 1 = self target window, 2 = pet buff or target window, 4 = group, 5 = PC, 7 = NPC
 void BuffComponent::SetRefreshType(std::unique_ptr<EQApplicationPacket>& packet, uint8_t refresh_type) const

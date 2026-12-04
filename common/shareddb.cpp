@@ -167,7 +167,7 @@ bool SharedDatabase::SaveCursor(
 
 	int16 i = EQ::invbag::CURSOR_BAG_BEGIN;
 	for (auto& it = start; it != end; ++it, i++) {
-		// shouldn't be anything in the queue that indexes this high
+		// only the cursor slot and the cursor bag slots are persisted, so a queue longer than that is lost on zone or camp
 		if (i > EQ::invbag::CURSOR_BAG_END) {
 			break;
 		}

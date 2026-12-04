@@ -63,6 +63,8 @@ namespace AppearanceType {
 	constexpr uint32 AntiCheat             = 51; // Sent by the client randomly telling the server how long since last action has occurred
 	constexpr uint32 GuildShow             = 52;
 	constexpr uint32 OfflineMode           = 53; // Offline Mode
+	constexpr uint32 AdvancedLooting       = 54; // TOB+: Loot Settings "Use Advanced Looting", 0 = Off, 1 = On
+	constexpr uint32 MasterLooterCandidate = 55; // TOB+: Loot Settings "Master Looter Candidate", 0 = Off, 1 = On
 }
 
 namespace Animation {
@@ -1014,6 +1016,7 @@ enum ChatChannelNames : uint16
 	ChatChannel_UNKNOWN_Guild = 17,
 	ChatChannel_UNKNOWN_GMSAY = 18,
 	ChatChannel_UCSRelay = 20,
+	ChatChannel_Fellowship = 21,
 	ChatChannel_Emotes = 22
 };
 
