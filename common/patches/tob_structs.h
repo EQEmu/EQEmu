@@ -1156,7 +1156,7 @@ namespace TOB {
 			/*176*/
 		};
 
-		// C2S 0x7b49 /summon: GMSummon_Struct written field by field, names as u32 length (64) + 64 bytes
+		// C2S /summon: GMSummon_Struct written field by field, names as u32 length (64) + 64 bytes
 		struct GMSummon_Struct {
 			/*000*/ uint32 charname_len;
 			/*004*/ char   charname[64];
@@ -1171,7 +1171,7 @@ namespace TOB {
 			/*157*/
 		};
 
-		// 0x354a both directions. toggle: 1 considering another group, 2 already grouped, 3 declined, 4/5 raid
+		// both directions. toggle: 1 considering another group, 2 already grouped, 3 declined, 4/5 raid
 		struct GroupCancel_Struct {
 			/*000*/ char   name1[64]; // inviter
 			/*064*/ char   name2[64]; // invitee
