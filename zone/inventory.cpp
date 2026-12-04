@@ -989,6 +989,11 @@ void Client::SendItemOverflowList()
 		return;
 	}
 
+	// the client has no Item Overflow window before it is fully connected
+	if (!Connected()) {
+		return;
+	}
+
 	// the client appends every overflow item packet to its list, so start from an empty one
 	SendItemOverflowAction(ItemOverflowClear);
 
@@ -3097,6 +3102,11 @@ void Client::SendItemPacket(int16 slot_id, const EQ::ItemInstance* inst, ItemPac
 	) {
 		const auto head = m_inv.GetCursorItem();
 		if (head && head != inst && head->GetSerialNumber() != inst->GetSerialNumber()) {
+			// still zoning in: the item stays queued and the window lists it when opened
+			if (!Connected()) {
+				return;
+			}
+
 			const int position = std::min(
 				m_inv.CursorSize() - 1,
 				static_cast<int>(EQ::invslot::OVERFLOW_END - EQ::invslot::OVERFLOW_BEGIN)

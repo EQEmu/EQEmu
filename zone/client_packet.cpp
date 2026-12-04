@@ -1835,7 +1835,8 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 
 		BulkSendInventoryItems();
 		/* Send stuff on the cursor which isn't sent in bulk */
-		for (auto iter = m_inv.cursor_cbegin(); iter != m_inv.cursor_cend(); ++iter) {
+		// the Item Overflow window does not exist yet during zone-in; it asks for its list when opened
+		for (auto iter = m_inv.cursor_cbegin(); !IsItemOverflowEnabled() && iter != m_inv.cursor_cend(); ++iter) {
 			/* First item cursor is sent in bulk inventory packet */
 			if (iter == m_inv.cursor_cbegin())
 				continue;
