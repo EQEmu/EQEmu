@@ -8545,7 +8545,12 @@ void Client::SendFactionMessage(int32 tmpvalue, int32 faction_id, int32 faction_
 	// hit.  For example, if we go from 1199 to 1200 which is the MAX
 	// we still want to say faction got better this time around.
 
-	if (!EQ::ValueWithin(faction_before_hit, this_faction_min, this_faction_max)) {
+	// A hit that moves away from the cap also counts as leaving it: ValueWithin includes the bounds.
+	if (
+		!EQ::ValueWithin(faction_before_hit, this_faction_min, this_faction_max) ||
+		(tmpvalue < 0 && faction_before_hit >= this_faction_max) ||
+		(tmpvalue > 0 && faction_before_hit <= this_faction_min)
+	) {
 		faction_value = totalvalue;
 	} else {
 		faction_value = faction_before_hit;
