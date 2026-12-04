@@ -4087,10 +4087,17 @@ Mob* Merc::GetOwnerOrSelf() {
 	return Result;
 }
 
-bool Merc::Death(Mob* killer_mob, int64 damage, int32 spell, EQ::skills::SkillType attack_skill, uint8 killed_by, bool is_buff_tic)
+bool Merc::Death(Mob* killer_mob, int64 damage, int32 spell, EQ::skills::SkillType attack_skill, KilledByTypes killed_by, bool is_buff_tic)
 {
-	if (!NPC::Death(killer_mob, damage, spell, attack_skill)) {
+	// NPC::Death clears the pet link, so Depop() below would no longer find the pet
+	Mob* pet = GetPet();
+
+	if (!NPC::Death(killer_mob, damage, spell, attack_skill, killed_by, is_buff_tic)) {
 		return false;
+	}
+
+	if (pet) {
+		pet->Depop();
 	}
 
 	Save();
@@ -5366,7 +5373,13 @@ void Merc::Zone() {
 	Depop();
 }
 
-void Merc::Depop() {
+// start_spawn_timer is unused: mercs don't respawn from a spawn point
+void Merc::Depop(bool start_spawn_timer) {
+
+	// Merc::p_depop, not NPC::p_depop: NPC::Death sets the NPC one before this runs
+	if (p_depop) {
+		return;
+	}
 
 	WipeHateList();
 
