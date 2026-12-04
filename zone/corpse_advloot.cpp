@@ -673,14 +673,21 @@ void Corpse::AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence)
 		return;
 	}
 
-	// refuse when there is no room; stackables may still fit onto an existing stack
+	// refuse when there is no room; stackables may still fit onto an existing stack. A bag needs an empty general
+	// slot; without one it goes to an empty cursor with its contents, as on Live.
 	const bool is_arrow = item->ItemType == EQ::item::ItemTypeArrow;
 	if (
 		!inst->IsStackable() &&
 		c->GetInv().FindFreeSlot(inst->IsClassBag(), false, item->Size, is_arrow) == INVALID_INDEX
 	) {
-		SendAdvLootResult(c, AdvLootResultNoRoom, sequence);
-		return;
+		if (!inst->IsClassBag() || !c->GetInv().CursorEmpty()) {
+			if (inst->IsClassBag()) {
+				c->Message(Chat::Red, "%s needs an empty general slot or an empty cursor.", item->Name);
+			}
+
+			SendAdvLootResult(c, AdvLootResultNoRoom, sequence);
+			return;
+		}
 	}
 
 	if (LootPreventedByEvents(c, inst.get())) {
