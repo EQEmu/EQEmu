@@ -12448,7 +12448,7 @@ void Client::SendFindZoneConnections()
 		rows.push_back(r);
 	}
 
-	auto outapp = new EQApplicationPacket(OP_FindZoneConnections, sizeof(uint32) + rows.size() * sizeof(FindZoneConnection_Struct));
+	auto outapp = new EQApplicationPacket(OP_FindZoneConnections, sizeof(FindZoneConnections_Struct) + rows.size() * sizeof(FindZoneConnection_Struct));
 	auto out = (FindZoneConnections_Struct *) outapp->pBuffer;
 	out->count = static_cast<uint32>(rows.size());
 	if (!rows.empty()) {
