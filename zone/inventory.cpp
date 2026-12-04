@@ -168,11 +168,25 @@ uint32 Client::NukeItem(uint32 itemnum, uint8 where_to_check) {
 }
 
 
-bool Client::CheckLoreConflict(const EQ::ItemData* item)
+bool Client::CheckLoreConflict(const EQ::ItemData* item, int16 ignore_slot)
 {
 	if (!item) { return false; }
 	if (!item->LoreFlag) { return false; }
 	if (item->LoreGroup == 0) { return false; }
+
+	// key rings are not part of the searched buckets
+	if (IsKeyRingEnabled()) {
+		for (const auto &[slot_id, ring_inst] : m_inv.GetKeyRingItems()) {
+			if (slot_id == ignore_slot || !ring_inst || !ring_inst->GetItem()) {
+				continue;
+			}
+
+			const auto ring_item = ring_inst->GetItem();
+			if (item->LoreGroup == -1 ? ring_item->ID == item->ID : ring_item->LoreGroup == item->LoreGroup) {
+				return true;
+			}
+		}
+	}
 
 	if (item->LoreGroup == -1) // Standard lore items; look everywhere except the shared bank, return the result
 		return (m_inv.HasItem(item->ID, 0, ~invWhereSharedBank) != INVALID_INDEX);

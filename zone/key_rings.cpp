@@ -283,7 +283,8 @@ bool Client::RemoveFromKeyRing(int16 ring_slot_id, int16 dst_slot_id)
 		return refuse();
 	}
 
-	if (CheckLoreConflict(inst->GetItem())) {
+	// the ring row itself is not a conflict
+	if (CheckLoreConflict(inst->GetItem(), ring_slot_id)) {
 		MessageString(Chat::Red, DUP_LORE);
 		// clear the copy the client put on its cursor
 		DeleteItemInInventory(EQ::invslot::slotCursor, 0, true);
@@ -299,7 +300,7 @@ bool Client::RemoveFromKeyRing(int16 ring_slot_id, int16 dst_slot_id)
 		EQ::invslot::KeyRingIndexFromSlot(ring_slot_id)
 	);
 
-	// the client already moved it: cursor row first, then drop the ring row
+	// the client already moved it: cursor row first, then drop the ring row. OP_MoveItem's transaction covers both
 	PutItemInInventory(EQ::invslot::slotCursor, *inst, false);
 	DeleteItemInInventory(ring_slot_id, 0, false);
 
