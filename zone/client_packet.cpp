@@ -2942,15 +2942,11 @@ void Client::Handle_OP_AltCurrencyReclaim(const EQApplicationPacket *app)
 		if (max_currency == 0 || reclaim->count == 0)
 			return;
 
-		/* If you input more than you have currency wise, just give the max of the currency you currently have */
-		if (reclaim->count > max_currency) {
-			SummonItem(item_id, max_currency);
-			SetAlternateCurrencyValue(reclaim->currency_id, 0);
-		}
-		else {
-			SummonItem(item_id, reclaim->count, 0, 0, 0, 0, 0, 0, false, EQ::invslot::slotCursor);
-			AddAlternateCurrencyValue(reclaim->currency_id, -((int)reclaim->count));
-		}
+		// never take more than is held, and no more than the int16 charges of SummonItem can carry
+		const uint32 amount = std::min<uint32>({ reclaim->count, max_currency, static_cast<uint32>(INT16_MAX) });
+
+		SummonItem(item_id, static_cast<int16>(amount), 0, 0, 0, 0, 0, 0, false, EQ::invslot::slotCursor);
+		AddAlternateCurrencyValue(reclaim->currency_id, -static_cast<int>(amount));
 	}
 }
 
