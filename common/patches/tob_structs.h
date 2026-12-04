@@ -38,6 +38,9 @@ namespace TOB {
 		static const uint32 BLOCKED_BUFF_COUNT = 60; // this might not be needed?
 		static const uint32 BUFF_COUNT = 62;
 		static const uint32 MAX_PP_LANGUAGE = 32;
+		// Group id sent in the group roster when the sender has no real one (raid group updates). The client reads
+		// 0 as "no group", and the Advanced Loot window then ignores the roster.
+		static const uint32 GROUP_ID_PLACEHOLDER = 1;
 #pragma pack(1)
 		
 		struct LoginInfo_Struct {
@@ -273,7 +276,7 @@ namespace TOB {
 			AFK,
 			Pet,
 			Summoned,
-			Unknown18,
+			Split, // Loot Settings "Auto Split Coin"
 			Unknown19,
 			SetType,
 			NPCName,
@@ -295,8 +298,8 @@ namespace TOB {
 			GuildShow,
 			OfflineMode,
 			Unknown39,
-			Unknown40,
-			Unknown41,
+			AdvancedLooting, // Loot Settings "Use Advanced Looting"
+			MasterLooterCandidate, // Loot Settings "Master Looter Candidate"
 			Birthdate,
 			EncounterLock
 		};
@@ -1153,6 +1156,33 @@ namespace TOB {
 			/*176*/
 		};
 
+		// C2S /summon: GMSummon_Struct written field by field, names as u32 length (64) + 64 bytes
+		struct GMSummon_Struct {
+			/*000*/ uint32 charname_len;
+			/*004*/ char   charname[64];
+			/*068*/ uint32 gmname_len;
+			/*072*/ char   gmname[64];
+			/*136*/ uint8  success;
+			/*137*/ uint32 zoneID;
+			/*141*/ float  y;
+			/*145*/ float  x;
+			/*149*/ float  z;
+			/*153*/ uint32 unknown2;
+			/*157*/
+		};
+
+		// both directions. toggle: 1 considering another group, 2 already grouped, 3 declined, 4/5 raid
+		struct GroupCancel_Struct {
+			/*000*/ char   name1[64]; // inviter
+			/*064*/ char   name2[64]; // invitee
+			/*128*/ uint8  unknown128[32];
+			/*160*/ uint16 unknown160; // client sends 0x0100
+			/*162*/ uint8  unknown162[6];
+			/*168*/ uint8  toggle;
+			/*169*/ uint8  unknown169[7];
+			/*176*/
+		};
+
 // -----------------------------------------------------------------------------------------------------
 		// S2C 0x13ff
 		struct GuildMemberAdd_Struct {
@@ -1362,7 +1392,7 @@ namespace TOB {
 			/*136*/
 		};
 
-		// OP_InspectRequest 0x5564: writes {target spawn id, own spawn id} as u32s
+		// OP_InspectRequest: {target spawn id, own spawn id}
 		struct Inspect_Struct {
 			/*00*/ uint32 TargetID;
 			/*04*/ uint32 PlayerID;
@@ -1465,6 +1495,18 @@ namespace TOB {
 		/*224*/
 		};
 
+		// OP_AltCurrencyReclaim C2S, Alternate Currency window: reclaim items into currency, or create items from it
+		struct AltCurrencyReclaim_Struct
+		{
+		/*000*/ uint32 currency_id;
+		/*004*/ uint32 unknown004;
+		/*008*/ uint32 count;          // create: how many items; 0 on reclaim
+		/*012*/ uint8  reclaim_flag;   // 1 = reclaim items into currency, 0 = create items
+		/*013*/ uint8  unknown013;
+		/*014*/ uint16 unknown014;
+		/*016*/
+		};
+
 		// OP_AltCurrencySell 0x58ca, both directions
 		struct AltCurrencySellItem_Struct
 		{
@@ -1517,6 +1559,32 @@ namespace TOB {
 		/*180*/	uint32	unknown180; // 0 -> client uses senttime
 		/*184*/
 		};
+
+		// OP_PetitionCheckout / OP_PetitionCheckIn record: 32-bit senttime, no padding, 2220 bytes (server 2224).
+		// The client copies the S2C body without a size check, so it must be exactly this size.
+		struct Petition_Struct {
+		/*0000*/	uint32	petnumber;
+		/*0004*/	uint32	urgency;
+		/*0008*/	char	accountid[32];
+		/*0040*/	char	lastgm[32];
+		/*0072*/	uint32	zone;
+		/*0076*/	char	charname[64];
+		/*0140*/	uint32	charlevel;
+		/*0144*/	uint32	charclass;
+		/*0148*/	uint32	charrace;
+		/*0152*/	uint32	unknown152;
+		/*0156*/	uint32	checkouts;
+		/*0160*/	uint32	unavail;
+		/*0164*/	uint32	senttime;
+		/*0168*/	uint32	unknown168;
+		/*0172*/	char	petitiontext[1024];
+		/*1196*/	char	gmtext[1024];
+		/*2220*/
+		};
+		static_assert(sizeof(Petition_Struct) == 2220, "TOB Petition_Struct must be 2220 bytes");
+
+		// OP_PetitionCheckIn sends the record up to gmtext, then gmtext as a C string
+		constexpr size_t PetitionCheckInHeaderSize = offsetof(Petition_Struct, gmtext);
 
 		// OP_GuildTributeFavorAndTimer (S2C 0x009e) reads favor/timers at +8/+12/+16
 		struct GuildTributeFavorTimer_Struct {
@@ -1807,6 +1875,81 @@ namespace TOB {
 		};
 		static_assert(sizeof(FindPersonRequest_Struct) == 40, "TOB FindPersonRequest_Struct must be 40 bytes");
 
+		// S2C OP_EvolveItem actions 0 (progress update) and 1 (open the transfer window)
+		struct EvolveItemToggle_Struct {
+			/*00*/ uint32 action;
+			/*04*/ uint32 unknown_004;
+			/*08*/ uint64 unique_id;
+			/*16*/ uint32 percentage;
+			/*20*/ uint32 activated;
+			/*24*/
+		};
+		static_assert(sizeof(EvolveItemToggle_Struct) == 24, "TOB EvolveItemToggle_Struct must be 24 bytes");
+
+		// S2C OP_FindZoneConnections: u32 count, then count x FindZoneConnection_Struct
+		struct FindZoneConnection_Struct {
+			/*00*/ uint32           row_type;
+			/*04*/ uint32           id;
+			/*08*/ uint32           unknown08;
+			/*12*/ uint32           zone_id;
+			/*16*/ uint32           number;
+			/*20*/ FindPerson_Point loc;
+			/*32*/
+		};
+		static_assert(sizeof(FindZoneConnection_Struct) == 32, "TOB FindZoneConnection_Struct must be 32 bytes");
+
+		// S2C OP_FactionList: u32 count, then count x FactionListEntry_Struct
+		struct FactionListEntry_Struct {
+			/*00*/ uint32 faction_id;
+			/*04*/ int32  value;
+			/*08*/
+		};
+
+		// S2C OP_FactionUpdate
+		struct FactionUpdate_Struct {
+			/*00*/ uint8  show_message;
+			/*01*/ int32  message_type;
+			/*05*/ uint32 faction_id;
+			/*09*/ int32  direction;
+			/*13*/ int32  old_value;
+			/*17*/ int32  new_value;
+			/*21*/
+		};
+		static_assert(sizeof(FactionUpdate_Struct) == 21, "TOB FactionUpdate_Struct must be 21 bytes");
+
+		// C2S OP_ItemOverflow: every request starts with the action (0 = list, 2 = retrieve all)
+		struct ItemOverflowRequest_Struct {
+			/*00*/ uint16 action;
+			/*02*/
+		};
+
+		// C2S OP_ItemOverflow action 1 (retrieve one item)
+		struct ItemOverflowRetrieve_Struct {
+			/*00*/ uint16 action;
+			/*02*/ uint64 item_index; // the serial number in the serialized item
+			/*10*/
+		};
+		static_assert(sizeof(ItemOverflowRetrieve_Struct) == 10, "TOB ItemOverflowRetrieve_Struct must be 10 bytes");
+
+		// C2S OP_InspectBuffs (/inspectbuffs [mine])
+		struct InspectBuffsRequest_Struct {
+			/*00*/ uint8 only_mine; // 1 = only buffs I cast
+			/*01*/
+		};
+
+		// S2C OP_MobRename: the client renames its own spawn called old_name, only when rename is set
+		struct MobRename_Struct {
+			/*000*/ char   old_name[64];
+			/*064*/ char   old_name_again[64];
+			/*128*/ char   new_name[64];
+			/*192*/ uint8  unknown192;
+			/*193*/ uint8  rename;          // the client ignores the packet unless this is 1
+			/*194*/ uint16 unknown194;
+			/*196*/ uint32 unknown196;
+			/*200*/
+		};
+		static_assert(sizeof(MobRename_Struct) == 200, "TOB MobRename_Struct must be 200 bytes");
+
 		struct GroupJoin_Struct {
 			/*000*/ char owner_name[64]; // merc
 			/*064*/ char membername[64];
@@ -1829,6 +1972,82 @@ namespace TOB {
 			/*0152*/ uint16	unknown0152;
 			/*0154*/ uint8	unknown0154[14];
 			/*0168*/
+		};
+
+		// OP_PVPLeaderBoardDetailsReply: GuildID is 64-bit
+		struct PVPLeaderBoardDetailsReply_Struct {
+			/*000*/ char   Name[64];
+			/*064*/ uint8  Unknown064[64];
+			/*128*/ uint32 Level;
+			/*132*/ uint32 Race;
+			/*136*/ uint32 Class;
+			/*140*/ uint32 Unknown140;
+			/*144*/ uint64 GuildID;
+			/*152*/ uint32 TotalAA;
+			/*156*/ uint32 Unknown156;
+			/*160*/ uint32 Kills;
+			/*164*/ uint32 Deaths;
+			/*168*/ uint32 Infamy;
+			/*172*/ uint32 Points;
+			/*176*/
+		};
+
+		// OP_PVPStats entries: LastDeath keeps the 88-byte layout, LastKill and the
+		// 24-hour list use 96 bytes, with Time as a u64. PvP stats are untested in game.
+		struct PVPStatsEntry88_Struct {
+			/*00*/ char   Name[64];
+			/*64*/ uint32 Level;
+			/*68*/ uint32 Race;
+			/*72*/ uint32 Class;
+			/*76*/ uint32 Zone;
+			/*80*/ uint32 Time;
+			/*84*/ uint32 Points;
+			/*88*/
+		};
+
+		struct PVPStatsEntry96_Struct {
+			/*00*/ char   Name[64];
+			/*64*/ uint32 Level;
+			/*68*/ uint32 Race;
+			/*72*/ uint32 Class;
+			/*76*/ uint32 Zone;
+			/*80*/ uint64 Time;
+			/*88*/ uint32 Points;
+			/*92*/ uint32 Unknown92;
+			/*96*/
+		};
+
+		struct PVPStats_Struct {
+			/*0000*/ uint32 Kills;
+			/*0004*/ uint32 Deaths;
+			/*0008*/ uint32 PVPPointsAvailable;
+			/*0012*/ uint32 TotalPVPPoints;
+			/*0016*/ uint32 BestKillStreak;
+			/*0020*/ uint32 WorstDeathStreak;
+			/*0024*/ uint32 CurrentKillStreak;
+			/*0028*/ uint32 Infamy;
+			/*0032*/ uint32 Vitality;
+			/*0036*/ PVPStatsEntry88_Struct LastDeath;
+			/*0124*/ uint32 Padding124;
+			/*0128*/ PVPStatsEntry96_Struct LastKill;
+			/*0224*/ PVPStatsEntry96_Struct KillsLast24Hours[50];
+			/*5024*/
+		};
+
+		// C->S OP_PickZone (9 bytes): u8, u32, u32
+		struct PickZone_Struct {
+			/*00*/ uint8  group_leader;  // MIZ_GroupLeaderCheckBox
+			/*01*/ uint32 session_id;    // echo of OP_PickZoneWindow session_id
+			/*05*/ uint32 selection_id;  // selected row = entry index
+			/*09*/
+		};
+
+		// C->S OP_TradeSkillRecipeInspect (80 bytes)
+		struct TradeSkillRecipeInspect_Struct {
+			/*00*/ uint32 recipe_id;
+			/*04*/ uint32 flags;
+			/*08*/ uint8  unknown008[72];
+			/*80*/
 		};
 
 		// TOB pick pocket wire format (S→C and C→S identical layout).
@@ -2415,6 +2634,120 @@ namespace TOB {
 		/*008*/	uint32 unknown_008;
 		/*012*/
 	};
+
+	// ---- OP_AdvLoot / OP_AdvLootMisc, client to server ----
+	// Every body starts with a u16 subtype; the rest depends on it. Sizes are the minimum the server accepts.
+	enum class TOBAdvLootSubtype : uint16 {
+		Sync   = 3,
+		Leave  = 7,
+		Loot   = 8,
+		Ask    = 0xa,
+		Choice = 0xb,
+		Give   = 0xe,
+		State  = 0x11,
+		Roll   = 0x12,
+	};
+
+	enum class TOBAdvLootMiscSubtype : uint16 {
+		FreeGrab = 0xf,
+	};
+
+	struct AdvLootSubtype_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/
+	};
+
+	struct AdvLootLeave_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint64 item_id;
+		/*010*/ uint32 corpse_id;
+		/*014*/ uint32 quantity;
+		/*018*/
+	};
+
+	struct AdvLootLoot_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint64 item_id;
+		/*010*/ uint32 corpse_id;
+		/*014*/ uint32 quantity;
+		/*018*/ uint32 sequence;	// echoed in the result so the window can drop the request
+		/*022*/ uint8  flag;
+		/*023*/
+	};
+
+	struct AdvLootChoice_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint32 transaction_id;
+		/*006*/ uint32 corpse_id;
+		/*010*/ uint64 item_id;
+		/*018*/ uint16 count;		// entries in the trailing list, not used
+		/*020*/ uint32 choice;		// first list entry; a NUL-terminated string follows it
+		/*024*/
+	};
+
+	// master looter asking for need/greed
+	struct AdvLootAsk_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint32 transaction_id;
+		/*006*/ uint64 item_id;
+		/*014*/ uint32 state;
+		/*018*/ uint8  unknown018;
+		/*019*/ uint32 time;
+		/*023*/ uint32 count;		// entries in the trailing list
+		/*027*/ uint32 corpse_id;	// first list entry
+		/*031*/ uint32 quantity;
+		/*035*/
+	};
+
+	// master looter giving an item or leaving it; a NUL-terminated player name follows
+	struct AdvLootGive_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint32 transaction_id;	// the row's ask id, 0 when it was never asked
+		/*006*/ uint32 corpse_id;
+		/*010*/ uint64 item_id;
+		/*018*/ uint16 quantity;
+		/*020*/ uint8  leave;			// 1 = Leave On Corpse / Leave All, 0 = give
+		/*021*/
+	};
+
+	struct AdvLootState_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint32 transaction_id;
+		/*006*/ uint32 time;
+		/*010*/ uint32 state;
+		/*014*/	// one more byte follows; the server does not read it
+	};
+
+	struct AdvLootRoll_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint32 transaction_id;
+		/*006*/
+	};
+
+	struct AdvLootMiscFreeGrab_Struct {
+		/*000*/ uint16 subtype;
+		/*002*/ uint32 transaction_id;
+		/*006*/ uint32 corpse_id;
+		/*010*/ // a string follows
+	};
+
+	// ---- OP_AdvLootCorpseItems, server to client ----
+	// Variable length, built with SerializeBuffer:
+	//   header:  u8 present, u8 shared, u32 unlock_seconds, u32 corpse_id, u32 item_count, cstr corpse_name
+	//   per item: u64 item_id, u32 icon, u32 shared_quantity, u32 stack_size, u8 unknown, u32 unknown,
+	//             u32 personal_quantity, cstr item_name, AdvLootItemTrailer_Struct, lenstr item_link
+	struct AdvLootItemTrailer_Struct {
+		/*000*/ uint32 unknown000;
+		/*004*/ uint32 unknown004;
+		/*008*/ uint32 unknown008;
+		/*012*/ uint32 unknown012;
+		/*016*/ uint32 unknown016;
+		/*020*/
+	};
+
+	// values the client expects in AdvLootItemTrailer_Struct
+	constexpr uint32 ADVLOOT_TRAILER_UNKNOWN004 = 0xFFFF;
+	constexpr uint32 ADVLOOT_TRAILER_UNKNOWN008 = 0xFFFF;
 
 #pragma pack()
 

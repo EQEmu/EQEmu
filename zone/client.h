@@ -82,6 +82,7 @@ namespace EQ
 
 #define CLIENT_LD_TIMEOUT 30000 // length of time client stays in zone after LDing
 #define TARGETING_RANGE 200 // range for /assist and /target
+constexpr uint32 ADVLOOT_MASTER_LOOTER_REFRESH_MS = 1500; // the group/raid roster packets are sent by several callers after AddMember/ChangeLeader returns; the client needs them first
 #define XTARGET_HARDCAP 20
 #define MAX_SPECIALIZED_SKILL 50
 
@@ -489,6 +490,10 @@ public:
 	void WorldKick();
 	inline uint8 GetAnon() const { return m_pp.anon; }
 	inline uint8 GetAFK() const { return m_is_afk; }
+	inline bool IsAdvancedLooting() const { return m_advanced_looting; }
+	inline void SetAdvancedLooting(bool enabled) { m_advanced_looting = enabled; }
+	// re-announce the master looter shortly, after group/raid roster packets have reached the client
+	inline void QueueAdvancedLootMasterLooterRefresh() { m_advloot_master_looter_refresh.Start(ADVLOOT_MASTER_LOOTER_REFRESH_MS); }
 	void SetAnon(uint8 anon_flag);
 	inline Client* ResetAFKTimer() {
 		if (!RuleB(Character, EnableAutoAFK)) {
@@ -772,7 +777,8 @@ public:
 	int GroupLeadershipAAManaEnhancement();
 	int GroupLeadershipAAHealthRegeneration();
 	int GroupLeadershipAAOffenseEnhancement();
-	void InspectBuffs(Client* Inspector, int Rank);
+	void InspectBuffs(Client* Inspector, int Rank, bool only_mine = false);
+	void InspectTargetBuffs(bool only_mine);
 	uint32 GetRaidPoints() { return(m_pp.raid_leadership_points); }
 	uint32 GetGroupPoints() { return(m_pp.group_leadership_points); }
 	uint32 GetRaidEXP() { return(m_pp.raid_leadership_exp); }
@@ -824,6 +830,8 @@ public:
 	int32 GetModCharacterFactionLevel(int32 faction_id);
 	void MerchantRejectMessage(Mob *merchant, int primaryfaction);
 	void SendFactionMessage(int32 tmpvalue, int32 faction_id, int32 faction_before_hit, int32 totalvalue, uint8 temp,  int32 this_faction_min, int32 this_faction_max);
+	void SendFactionList();
+	void SendFactionUpdate(int32 faction_id, int32 old_value, int32 new_value, int32 message_type, int32 direction, bool show_message);
 
 	void UpdatePersonalFaction(int32 char_id, int32 npc_value, int32 faction_id, int32 *current_value, int32 temp, int32 this_faction_min, int32 this_faction_max);
 	void SetFactionLevel(uint32 char_id, uint32 npc_faction_id, uint8 char_class, uint8 char_race, uint8 char_deity, bool quest = false);
@@ -912,6 +920,8 @@ public:
 	int GetAccountAge();
 
 	void SendPath(Mob* target);
+	void SendPathToLocation(const glm::vec3 &destination, float destination_size = 0.0f, bool allow_partial = false);
+	void SendFindZoneConnections();
 
 	bool IsDiscovered(uint32 itemid);
 	void DiscoverItem(uint32 itemid);
@@ -1071,6 +1081,7 @@ public:
 	int GetSpentAA() { return m_pp.aapoints_spent; }
 	uint32 GetRequiredAAExperience();
 	void AutoGrantAAPoints();
+	void GrantVeteranAAs();
 	void GrantAllAAPoints(uint8 unlock_level = 0, bool skip_grant_only = false);
 	bool HasAlreadyPurchasedRank(AA::Rank* rank);
 	void ListPurchasedAAs(Client *to, std::string search_criteria = std::string());
@@ -1136,6 +1147,10 @@ public:
 	bool FindNumberOfFreeInventorySlotsWithSizeCheck(std::vector<BuyerLineTradeItems_Struct> items);
 	bool PushItemOnCursor(const EQ::ItemInstance& inst, bool client_update = false);
 	void SendCursorBuffer();
+	bool IsItemOverflowEnabled();
+	void SendItemOverflowList();
+	void SendItemOverflowAction(uint32 action, uint64 item_index = 0);
+	bool RetrieveOverflowItem(uint64 item_index);
 	void DeleteItemInInventory(int16 slot_id, int16 quantity = 0, bool client_update = false, bool update_db = true);
 	uint32 CountItem(uint32 item_id);
 	void ResetItemCooldown(uint32 item_id);
@@ -1742,6 +1757,12 @@ public:
 	void LeaveGroupXTargets(Group *g);
 	void LeaveRaidXTargets(Raid *r);
 	void ClearXTargets();
+	// rule Character:SoloMarkNPC: NPC marks of an ungrouped player, shown only to them
+	void SoloMarkNPC(Mob *target, int number);
+	void UnMarkSoloNPC(uint16 entity_id);
+	void ClearSoloNPCMarks(bool notify);
+	// rank of a group leadership AA for a player in no group or raid, when Character:LeadershipMinGroupSize <= 1
+	int GetSoloLeadershipAA(int aa);
 	bool GroupFollow(Client* inviter);
 	inline bool  GetRunMode() const { return runmode; }
 
@@ -2069,6 +2090,8 @@ private:
 	char LFGComments[64];
 	bool m_is_afk = false;
 	bool m_is_manual_afk = false;
+	bool m_advanced_looting = false;          // TOB+ Loot Settings, sent by the client only when it changes
+	Timer  m_advloot_master_looter_refresh;
 	bool auto_attack;
 	bool auto_fire;
 	bool runmode;
@@ -2426,4 +2449,6 @@ public:
 	bool IsFilteredAFKPacket(const EQApplicationPacket *p);
 	void CheckAutoIdleAFK(PlayerPositionUpdateClient_Struct *p);
 	void SyncWorldPositionsToClient(bool ignore_idle = false);
+private:
+	uint16 m_solo_marked_npcs[3] = {}; // MAX_MARKED_NPCS (groups.h)
 };

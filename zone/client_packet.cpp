@@ -115,10 +115,13 @@ void MapOpcodes()
 	ConnectedOpcodes[OP_AdventureMerchantSell] = &Client::Handle_OP_AdventureMerchantSell;
 	ConnectedOpcodes[OP_AdventureRequest] = &Client::Handle_OP_AdventureRequest;
 	ConnectedOpcodes[OP_AdventureStatsRequest] = &Client::Handle_OP_AdventureStatsRequest;
+	ConnectedOpcodes[OP_AdvLoot] = &Client::Handle_OP_AdvLoot;
+	ConnectedOpcodes[OP_AdvLootMisc] = &Client::Handle_OP_AdvLootMisc;
 	ConnectedOpcodes[OP_AggroMeterLockTarget] = &Client::Handle_OP_AggroMeterLockTarget;
 	ConnectedOpcodes[OP_AltCurrencyMerchantRequest] = &Client::Handle_OP_AltCurrencyMerchantRequest;
 	ConnectedOpcodes[OP_AltCurrencyPurchase] = &Client::Handle_OP_AltCurrencyPurchase;
 	ConnectedOpcodes[OP_AltCurrencyReclaim] = &Client::Handle_OP_AltCurrencyReclaim;
+	ConnectedOpcodes[OP_AltCurrencyReclaimAll] = &Client::Handle_OP_AltCurrencyReclaimAll;
 	ConnectedOpcodes[OP_AltCurrencySell] = &Client::Handle_OP_AltCurrencySell;
 	ConnectedOpcodes[OP_AltCurrencySellSelection] = &Client::Handle_OP_AltCurrencySellSelection;
 	ConnectedOpcodes[OP_Animation] = &Client::Handle_OP_Animation;
@@ -198,8 +201,12 @@ void MapOpcodes()
 	ConnectedOpcodes[OP_EnvDamage] = &Client::Handle_OP_EnvDamage;
 	ConnectedOpcodes[OP_EvolveItem] = &Client::Handle_OP_EvolveItem;
 	ConnectedOpcodes[OP_FaceChange] = &Client::Handle_OP_FaceChange;
+	ConnectedOpcodes[OP_FactionList] = &Client::Handle_OP_FactionList;
 	ConnectedOpcodes[OP_FeignDeath] = &Client::Handle_OP_FeignDeath;
 	ConnectedOpcodes[OP_FindPersonRequest] = &Client::Handle_OP_FindPersonRequest;
+	ConnectedOpcodes[OP_InspectBuffs] = &Client::Handle_OP_InspectBuffs;
+	ConnectedOpcodes[OP_FindZoneConnectionsRequest] = &Client::Handle_OP_FindZoneConnectionsRequest;
+	ConnectedOpcodes[OP_FindLocationListRequest] = &Client::Handle_OP_FindZoneConnectionsRequest;
 	ConnectedOpcodes[OP_Fishing] = &Client::Handle_OP_Fishing;
 	ConnectedOpcodes[OP_FloatListThing] = &Client::Handle_OP_MovementHistoryList;
 	ConnectedOpcodes[OP_Forage] = &Client::Handle_OP_Forage;
@@ -273,6 +280,7 @@ void MapOpcodes()
 	ConnectedOpcodes[OP_ItemLinkClick] = &Client::Handle_OP_ItemLinkClick;
 	ConnectedOpcodes[OP_ItemLinkResponse] = &Client::Handle_OP_ItemLinkResponse;
 	ConnectedOpcodes[OP_ItemName] = &Client::Handle_OP_ItemName;
+	ConnectedOpcodes[OP_ItemOverflow] = &Client::Handle_OP_ItemOverflow;
 	ConnectedOpcodes[OP_ItemPreview] = &Client::Handle_OP_ItemPreview;
 	ConnectedOpcodes[OP_ItemPreviewRequest] = &Client::Handle_OP_ItemPreviewRequest;
 	ConnectedOpcodes[OP_ItemVerifyRequest] = &Client::Handle_OP_ItemVerifyRequest;
@@ -519,6 +527,29 @@ int Client::HandlePacket(const EQApplicationPacket *app)
 // Finish client connecting state
 void Client::CompleteConnect()
 {
+	if (ClientVersion() >= EQ::versions::ClientVersion::TOB) {
+		// the default for a new TOB character is set before the player profile goes out (Handle_Connect_OP_ZoneEntry)
+		SetAdvancedLooting(GetBucket("advanced_looting") == "1");
+
+		// tell the client so its Loot Settings checkboxes match the server
+		SendAppearancePacket(AppearanceType::AdvancedLooting, IsAdvancedLooting() ? 1 : 0, false, false, this);
+		SendAppearancePacket(AppearanceType::Split, m_pp.autosplit ? 1 : 0, false, false, this);
+
+		// Advanced Loot timings: ask length (the client draws an ask's countdown against it), an unknown value, and
+		// the corpse reservation, all in seconds
+		if (RuleB(Character, EnableAdvancedLoot)) {
+			const int unlock_seconds = RuleI(Character, AdvancedLootUnlockSeconds) > 0 ?
+				RuleI(Character, AdvancedLootUnlockSeconds) : RuleI(NPC, CorpseUnlockTimer) / 1000;
+
+			auto settings = new EQApplicationPacket(OP_AdvLootSettings, 3 * sizeof(uint32));
+			settings->WriteUInt32(std::max(1, RuleI(Character, AdvancedLootAskSeconds)));
+			settings->WriteUInt32(ADVLOOT_SETTINGS_UNKNOWN_SECONDS);
+			settings->WriteUInt32(std::max(0, unlock_seconds));
+			QueuePacket(settings);
+			safe_delete(settings);
+		}
+	}
+
 	UpdateWho();
 	client_state = CLIENT_CONNECTED;
 	SendAllPackets();
@@ -883,6 +914,16 @@ void Client::CompleteConnect()
 	if (ClientVersion() >= EQ::versions::ClientVersion::SoD)
 		entity_list.SendFindableNPCList(this);
 
+	// TOB+ only asks for the zone connections the first time the Find window opens, so push them every zone
+	if (ClientVersion() >= EQ::versions::ClientVersion::TOB) {
+		SendFindZoneConnections();
+	}
+
+	// TOB+ login notice for items waiting in the Item Overflow window (not on every zone)
+	if (!ingame && IsItemOverflowEnabled() && m_inv.CursorSize() > 1) {
+		MessageString(Chat::Yellow, ITEM_OVERFLOW_COUNT, std::to_string(m_inv.CursorSize() - 1).c_str());
+	}
+
 	if (IsInAGuild()) {
 		if (ingame) {
 			guild_mgr.UpdateDbMemberOnline(CharacterID(), true);
@@ -936,7 +977,7 @@ void Client::CompleteConnect()
 		delete pack;
 	}
 
-	ClientPatch::SendFullBuffRefresh(this);
+	ClientPatch::SendFullBuffRefresh(this, false, true, true);
 
 	// TODO: load these states
 	// We at least will set them to the correct state for now
@@ -994,6 +1035,7 @@ void Client::CompleteConnect()
 
 	RecordStats();
 	AutoGrantAAPoints();
+	GrantVeteranAAs();
 
 	// set initial position for mob tracking
 	m_last_seen_mob_position.reserve(entity_list.GetMobList().size());
@@ -1701,6 +1743,17 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	if ((m_pp.RestTimer > RuleI(Character, RestRegenTimeToActivate)) && (m_pp.RestTimer > RuleI(Character, RestRegenRaidTimeToActivate)))
 		m_pp.RestTimer = 0;
 
+	/* TOB characters start with Use Advanced Looting and Auto Split Coin on; after that the player's own Loot Settings
+	   choice wins. The client takes the Auto Split checkbox from the profile, so this has to happen before it is sent. */
+	if (
+		RuleB(Character, EnableAdvancedLoot) &&
+		ClientVersion() >= EQ::versions::ClientVersion::TOB &&
+		GetBucket("advanced_looting").empty()
+	) {
+		SetBucket("advanced_looting", "1");
+		m_pp.autosplit = 1;
+	}
+
 	SendMembership();
 	
 	outapp = new EQApplicationPacket(OP_PlayerProfile, sizeof(PlayerProfile_Struct));
@@ -1784,7 +1837,8 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 
 		BulkSendInventoryItems();
 		/* Send stuff on the cursor which isn't sent in bulk */
-		for (auto iter = m_inv.cursor_cbegin(); iter != m_inv.cursor_cend(); ++iter) {
+		// the Item Overflow window does not exist yet during zone-in; it asks for its list when opened
+		for (auto iter = m_inv.cursor_cbegin(); !IsItemOverflowEnabled() && iter != m_inv.cursor_cend(); ++iter) {
 			/* First item cursor is sent in bulk inventory packet */
 			if (iter == m_inv.cursor_cbegin())
 				continue;
@@ -1957,6 +2011,110 @@ void Client::Handle_OP_AcceptNewTask(const EQApplicationPacket *app)
 			task_state->AcceptNewTask(this, ant->task_id, ant->task_master_id, std::time(nullptr));
 		}
 		task_state->ClearLastOffers();
+	}
+}
+
+void Client::Handle_OP_AdvLoot(const EQApplicationPacket *app)
+{
+	if (app->size != sizeof(AdvLootRequest_Struct)) {
+		LogError("Wrong size: OP_AdvLoot, size=[{}], expected [{}]", app->size, sizeof(AdvLootRequest_Struct));
+		return;
+	}
+
+	const auto *request = reinterpret_cast<const AdvLootRequest_Struct *>(app->pBuffer);
+	LogLootDetail("[{}] OP_AdvLoot subtype [{}]", GetCleanName(), request->subtype);
+
+	switch (request->subtype) {
+		case AdvLootSync: {
+			Corpse::SendAdvancedLootSync(this);
+			break;
+		}
+		case AdvLootLeave: {
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedLeaveItem(this, request->item_id);
+			}
+			break;
+		}
+		case AdvLootLoot: {
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedLootItem(this, request->item_id, request->sequence);
+			}
+			else {
+				SendAdvLootResult(this, AdvLootResultRefused, request->sequence); // lets the window drop the request
+			}
+			break;
+		}
+		case AdvLootChoice: {
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedChoice(this, request->transaction_id, request->item_id, request->choice);
+			}
+			break;
+		}
+		case AdvLootAsk: {
+			// master looter
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedAsk(this, request->transaction_id, request->item_id, request->state);
+			}
+			break;
+		}
+		case AdvLootGive: {
+			// master looter; transaction_id is the row's ask id, 0 when it was never asked
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedGiveItem(
+					this,
+					request->transaction_id,
+					request->item_id,
+					request->leave != 0,
+					request->player_name
+				);
+			}
+			break;
+		}
+		case AdvLootState: {
+			// master looter
+			Corpse *corpse = Corpse::FindAdvancedLootTransaction(request->transaction_id, this);
+			if (corpse) {
+				corpse->AdvancedSetState(this, request->transaction_id, request->state);
+			}
+			break;
+		}
+		case AdvLootRoll: {
+			// master looter, after the ask completed
+			Corpse *corpse = Corpse::FindAdvancedLootTransaction(request->transaction_id, this);
+			if (corpse) {
+				corpse->AdvancedRoll(this, request->transaction_id);
+			}
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+void Client::Handle_OP_AdvLootMisc(const EQApplicationPacket *app)
+{
+	if (app->size != sizeof(AdvLootMisc_Struct)) {
+		LogError("Wrong size: OP_AdvLootMisc, size=[{}], expected [{}]", app->size, sizeof(AdvLootMisc_Struct));
+		return;
+	}
+
+	const auto *request = reinterpret_cast<const AdvLootMisc_Struct *>(app->pBuffer);
+	LogLootDetail("[{}] OP_AdvLootMisc subtype [{}]", GetCleanName(), request->subtype);
+
+	if (request->subtype == AdvLootMiscFreeGrab) {
+		Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+		if (!corpse || !corpse->HasAdvancedLootTransaction(request->transaction_id)) {
+			corpse = Corpse::FindAdvancedLootTransaction(request->transaction_id, nullptr, this);
+		}
+
+		if (corpse) {
+			corpse->AdvancedFreeGrab(this, request->transaction_id);
+		}
 	}
 }
 
@@ -2762,6 +2920,16 @@ void Client::Handle_OP_AltCurrencyReclaim(const EQApplicationPacket *app)
 
 	/* Item to Currency Storage */
 	if (reclaim->reclaim_flag == 1) {
+		// TOB+ has a separate Reclaim All button, so Reclaim takes the stack on the cursor when there is one
+		const auto cursor = m_inv.GetCursorItem();
+		if (ClientVersion() >= EQ::versions::ClientVersion::TOB && cursor && cursor->GetID() == item_id) {
+			const uint32 count = std::max<int16>(cursor->GetCharges(), 1);
+			DeleteItemInInventory(EQ::invslot::slotCursor, 0, true);
+			SendCursorBuffer();
+			AddAlternateCurrencyValue(reclaim->currency_id, count);
+			return;
+		}
+
 		uint32 removed = NukeItem(item_id, invWhereWorn | invWherePersonal | invWhereCursor);
 		if (removed > 0) {
 			AddAlternateCurrencyValue(reclaim->currency_id, removed);
@@ -2774,14 +2942,29 @@ void Client::Handle_OP_AltCurrencyReclaim(const EQApplicationPacket *app)
 		if (max_currency == 0 || reclaim->count == 0)
 			return;
 
-		/* If you input more than you have currency wise, just give the max of the currency you currently have */
-		if (reclaim->count > max_currency) {
-			SummonItem(item_id, max_currency);
-			SetAlternateCurrencyValue(reclaim->currency_id, 0);
-		}
-		else {
-			SummonItem(item_id, reclaim->count, 0, 0, 0, 0, 0, 0, false, EQ::invslot::slotCursor);
-			AddAlternateCurrencyValue(reclaim->currency_id, -((int)reclaim->count));
+		// never take more than is held, and no more than the int16 charges of SummonItem can carry
+		const uint32 amount = std::min<uint32>({ reclaim->count, max_currency, static_cast<uint32>(INT16_MAX) });
+
+		SummonItem(item_id, static_cast<int16>(amount), 0, 0, 0, 0, 0, 0, false, EQ::invslot::slotCursor);
+		AddAlternateCurrencyValue(reclaim->currency_id, -static_cast<int>(amount));
+	}
+}
+
+// TOB+ Reclaim All button: every carried currency item goes back into its currency
+void Client::Handle_OP_AltCurrencyReclaimAll(const EQApplicationPacket *app)
+{
+	if (IsTrader()) {
+		TraderEndTrader();
+	}
+
+	if (IsBuyer()) {
+		ToggleBuyerMode(false);
+	}
+
+	for (const auto &currency : zone->AlternateCurrencies) {
+		const uint32 removed = NukeItem(currency.item_id, invWhereWorn | invWherePersonal | invWhereCursor);
+		if (removed > 0) {
+			AddAlternateCurrencyValue(currency.id, removed);
 		}
 	}
 }
@@ -4686,8 +4869,11 @@ void Client::Handle_OP_ClearNPCMarks(const EQApplicationPacket *app)
 
 	Group *g = GetGroup();
 
-	if (g)
+	if (g) {
 		g->ClearAllNPCMarks();
+	} else {
+		ClearSoloNPCMarks(true);
+	}
 }
 
 void Client::Handle_OP_ClearSurname(const EQApplicationPacket *app)
@@ -5984,37 +6170,18 @@ void Client::Handle_OP_DoGroupLeadershipAbility(const EQApplicationPacket *app)
 		if (GetTarget())
 		{
 			Group* g = GetGroup();
-			if (g)
+			if (g) {
 				g->MarkNPC(GetTarget(), dglas->Parameter);
+			} else if (!IsRaidGrouped() && RuleB(Character, SoloMarkNPC)) {
+				SoloMarkNPC(GetTarget(), dglas->Parameter);
+			}
 		}
 		break;
 	}
 
 	case groupAAInspectBuffs:
 	{
-		Mob *Target = GetTarget();
-
-		if (!Target || !Target->IsClient())
-			return;
-
-		if (IsRaidGrouped()) {
-			Raid *raid = GetRaid();
-			if (!raid)
-				return;
-			uint32 group_id = raid->GetGroup(this);
-			if (group_id > 11 || raid->GroupCount(group_id) < 3)
-				return;
-			Target->CastToClient()->InspectBuffs(this, raid->GetLeadershipAA(groupAAInspectBuffs, group_id));
-			return;
-		}
-
-		Group *g = GetGroup();
-
-		if (!g || (g->GroupCount() < 3))
-			return;
-
-		Target->CastToClient()->InspectBuffs(this, g->GetLeadershipAA(groupAAInspectBuffs));
-
+		InspectTargetBuffs(false);
 		break;
 	}
 
@@ -6468,6 +6635,16 @@ void Client::Handle_OP_FaceChange(const EQApplicationPacket *app)
 	return;
 }
 
+void Client::Handle_OP_FactionList(const EQApplicationPacket *app)
+{
+	// TOB+ sends an empty request when its Faction window has no data yet
+	if (ClientVersion() < EQ::versions::ClientVersion::TOB) {
+		return;
+	}
+
+	SendFactionList();
+}
+
 void Client::Handle_OP_FeignDeath(const EQApplicationPacket *app)
 {
 	if (!HasSkill(EQ::skills::SkillFeignDeath)) {
@@ -6512,8 +6689,51 @@ void Client::Handle_OP_FeignDeath(const EQApplicationPacket *app)
 	return;
 }
 
+// How close a Find window destination has to be to a zone point (the client echoes back the exact location
+// we sent in the zone connection row, so this only absorbs float formatting)
+constexpr float FindZonePointMatchTolerance = 1.0f;
+
 void Client::Handle_OP_FindPersonRequest(const EQApplicationPacket *app)
 {
+	// Find windows with zone connection rows ask for a path to a zone point, by number or by location
+	if (app->size == sizeof(FindPersonRequestEx_Struct)) {
+		auto *t = (FindPersonRequestEx_Struct *) app->pBuffer;
+
+		if (t->request_type == FindPersonRequestLocation || t->request_type == FindPersonRequestZonePoint) {
+			if (!zone) {
+				SendPath(nullptr);
+				return;
+			}
+
+			// only ever path to a zone point the server knows, never to a client supplied location
+			const bool by_number = t->request_type == FindPersonRequestZonePoint;
+			LinkedListIterator<ZonePoint *> iterator(zone->zone_point_list);
+			iterator.Reset();
+			while (iterator.MoreElements()) {
+				ZonePoint *zp = iterator.GetData();
+				iterator.Advance();
+				if (!zp || !(zp->client_version_mask & ClientVersionBit())) {
+					continue;
+				}
+
+				const bool matches = by_number ?
+					zp->number == t->zone_point_number :
+					std::fabs(zp->x - t->dest.x) <= FindZonePointMatchTolerance &&
+					std::fabs(zp->y - t->dest.y) <= FindZonePointMatchTolerance &&
+					std::fabs(zp->z - t->dest.z) <= FindZonePointMatchTolerance;
+				if (matches) {
+					SendPathToLocation(glm::vec3(zp->x, zp->y, zp->z), 0.0f, true);
+					return;
+				}
+			}
+			SendPath(nullptr);
+			return;
+		}
+
+		SendPath(entity_list.GetMob(t->request.npc_id));
+		return;
+	}
+
 	if (app->size != sizeof(FindPersonRequest_Struct))
 		printf("Error in FindPersonRequest_Struct. Expected size of: %zu, but got: %i\n", sizeof(FindPersonRequest_Struct), app->size);
 	else {
@@ -6523,6 +6743,30 @@ void Client::Handle_OP_FindPersonRequest(const EQApplicationPacket *app)
 
 		SendPath(m);
 	}
+}
+
+void Client::Handle_OP_InspectBuffs(const EQApplicationPacket *app)
+{
+	if (app->size != sizeof(InspectBuffsRequest_Struct)) {
+		LogError(
+			"Wrong size: OP_InspectBuffs, size=[{}], expected [{}]",
+			app->size,
+			sizeof(InspectBuffsRequest_Struct)
+		);
+		return;
+	}
+
+	auto *request = (InspectBuffsRequest_Struct *) app->pBuffer;
+	InspectTargetBuffs(request->only_mine == 1);
+}
+
+void Client::Handle_OP_FindZoneConnectionsRequest(const EQApplicationPacket *app)
+{
+	if (ClientVersion() < EQ::versions::ClientVersion::TOB) {
+		return;
+	}
+
+	SendFindZoneConnections();
 }
 
 void Client::Handle_OP_Fishing(const EQApplicationPacket *app)
@@ -6767,7 +7011,10 @@ void Client::Handle_OP_GMGoto(const EQApplicationPacket *app)
 
 void Client::Handle_OP_GMHideMe(const EQApplicationPacket *app)
 {
-	if (app->size != sizeof(SpawnAppearance_Struct)) {
+	// TOB sends /hideme as an empty toggle (its SpawnAppearance invisibility follow-up is ignored for GMs)
+	const bool tob_toggle = app->size == 0 && ClientVersion() >= EQ::versions::ClientVersion::TOB;
+
+	if (!tob_toggle && app->size != sizeof(SpawnAppearance_Struct)) {
 		LogError("Wrong size: OP_GMHideMe, size=[{}], expected [{}]", app->size, sizeof(SpawnAppearance_Struct));
 		return;
 	}
@@ -6775,6 +7022,11 @@ void Client::Handle_OP_GMHideMe(const EQApplicationPacket *app)
 	if (!GetGM()) {
 		Message(Chat::Red, "Your account has been reported for hacking.");
 		RecordPlayerEventLog(PlayerEvent::POSSIBLE_HACK, PlayerEvent::PossibleHackEvent{.message = "Used /hideme"});
+		return;
+	}
+
+	if (tob_toggle) {
+		SetHideMe(!GetHideMe());
 		return;
 	}
 
@@ -7203,6 +7455,9 @@ void Client::Handle_OP_GroupAcknowledge(const EQApplicationPacket *app)
 	return;
 }
 
+// GroupCancel_Struct::toggle when the invitee declined the invite
+constexpr uint8 GroupCancelDeclined = 3;
+
 void Client::Handle_OP_GroupCancelInvite(const EQApplicationPacket *app)
 {
 	if (app->size != sizeof(GroupCancel_Struct)) {
@@ -7227,7 +7482,11 @@ void Client::Handle_OP_GroupCancelInvite(const EQApplicationPacket *app)
 		safe_delete(pack);
 	}
 
-	if (!GetMerc())
+	// ToB sends this on its own (toggle 1) for every repeat invite while one is pending,
+	// so only treat an actual decline as a reason to clear group state
+	const bool tob_ignore = ClientVersion() >= EQ::versions::ClientVersion::TOB && (gf->toggle != GroupCancelDeclined || GetGroup());
+
+	if (!GetMerc() && !tob_ignore)
 	{
 		Group::RemoveFromGroup(this);
 	}
@@ -7666,6 +7925,47 @@ void Client::Handle_OP_GroupRoles(const EQApplicationPacket *app)
 			g->DelegatePuller(grs->Name1, grs->Toggle);
 		else
 			g->UnDelegatePuller(grs->Name1, grs->Toggle);
+		break;
+	}
+	case GroupRoleMarkNPC: // clients without OP_DelegateAbility delegate marking here
+	{
+		if (!g->IsLeader(this) || ClientVersion() < EQ::versions::ClientVersion::TOB) {
+			break;
+		}
+
+		grs->Name1[sizeof(grs->Name1) - 1] = '\0';
+		if (grs->Toggle) {
+			if (g->IsGroupMember(grs->Name1)) {
+				g->DelegateMarkNPC(grs->Name1);
+			}
+		} else if (!strcasecmp(g->GetNPCMarkerName(), grs->Name1)) {
+			g->UnDelegateMarkNPC(grs->Name1);
+		}
+		break;
+	}
+	case GroupRoleMasterLooter: // TOB+ Advanced Loot: only the leader hands it out; unset goes back to the leader
+	{
+		if (!g->IsLeader(this) || ClientVersion() < EQ::versions::ClientVersion::TOB) {
+			break;
+		}
+
+		grs->Name1[sizeof(grs->Name1) - 1] = '\0';
+		if (grs->Toggle && !g->IsGroupMember(grs->Name1)) {
+			break;
+		}
+
+		g->SetAdvancedLootMasterLooter(grs->Toggle ? grs->Name1 : "");
+
+		auto outapp = new EQApplicationPacket(OP_GroupRoles, sizeof(GroupRole_Struct));
+		memcpy(outapp->pBuffer, grs, sizeof(GroupRole_Struct));
+		for (Mob *m : g->members) {
+			if (m && m->IsClient() && m->CastToClient()->ClientVersion() >= EQ::versions::ClientVersion::TOB) {
+				m->CastToClient()->QueuePacket(outapp);
+			}
+		}
+		safe_delete(outapp);
+
+		g->AnnounceAdvancedLootMasterLooter();
 		break;
 	}
 	default:
@@ -9284,6 +9584,42 @@ void Client::Handle_OP_ItemName(const EQApplicationPacket *app)
 	return;
 }
 
+void Client::Handle_OP_ItemOverflow(const EQApplicationPacket *app)
+{
+	if (!IsItemOverflowEnabled() || app->size != sizeof(ItemOverflow_Struct)) {
+		return;
+	}
+
+	auto in = reinterpret_cast<const ItemOverflow_Struct *>(app->pBuffer);
+
+	switch (in->action) {
+		case ItemOverflowList:
+			SendItemOverflowList();
+			break;
+		case ItemOverflowRetrieve:
+			RetrieveOverflowItem(in->item_index);
+			break;
+		case ItemOverflowRetrieveAll: {
+			// like Live, retrieve until a placement fails
+			std::vector<uint64> indexes;
+			for (auto it = m_inv.cursor_cbegin(); it != m_inv.cursor_cend(); ++it) {
+				if (it != m_inv.cursor_cbegin() && *it) {
+					indexes.push_back(static_cast<uint32>((*it)->GetSerialNumber()));
+				}
+			}
+
+			for (const auto index : indexes) {
+				if (!RetrieveOverflowItem(index)) {
+					break;
+				}
+			}
+			break;
+		}
+		default:
+			break;
+	}
+}
+
 void Client::Handle_OP_ItemPreview(const EQApplicationPacket *app)
 {
 	VERIFY_PACKET_LENGTH(OP_ItemPreview, app, ItemPreview_Struct);
@@ -9541,6 +9877,17 @@ void Client::Handle_OP_ItemVerifyRequest(const EQApplicationPacket *app)
 
 	spell_id = item->Click.Effect;
 	bool is_casting_bard_song = false;
+
+	// TOB+ sends no target for a single target beneficial click when nothing is targeted
+	if (
+		ClientVersion() >= EQ::versions::ClientVersion::TOB &&
+		target_id == 0 &&
+		IsValidSpell(spell_id) &&
+		spells[spell_id].target_type == ST_Target &&
+		IsBeneficialSpell(spell_id)
+	) {
+		target_id = GetID();
+	}
 
 	if (spell_id > 0) {
 
@@ -15133,6 +15480,16 @@ void Client::Handle_OP_SpawnAppearance(const EQApplicationPacket *app)
 			entity_list.QueueClients(this, app, true);
 		}
 	}
+	else if (sa->type == AppearanceType::AdvancedLooting) {
+		if (ClientVersion() >= EQ::versions::ClientVersion::TOB && IsAdvancedLooting() != (sa->parameter != 0)) {
+			SetAdvancedLooting(sa->parameter != 0);
+			SetBucket("advanced_looting", IsAdvancedLooting() ? "1" : "0");
+			LogLoot("[{}] Advanced Looting [{}]", GetCleanName(), IsAdvancedLooting() ? "on" : "off");
+		}
+	}
+	else if (sa->type == AppearanceType::MasterLooterCandidate) {
+		// TOB Loot Settings "Master Looter Candidate": nothing on the server uses it yet
+	}
 	else if (sa->type == AppearanceType::Split) {
 		m_pp.autosplit = (sa->parameter == 1);
 	}
@@ -17082,6 +17439,13 @@ void Client::Handle_OP_RaidDelegateAbility(const EQApplicationPacket *app)
 			auto r = GetRaid();
 			if (r) {
 				r->DelegateAbilityMark(this, das->Name);
+			}
+			break;
+		}
+		case RaidDelegateMasterLooter: {
+			auto r = GetRaid();
+			if (r) {
+				r->DelegateAdvancedLootMasterLooter(this, das->Name);
 			}
 			break;
 		}
