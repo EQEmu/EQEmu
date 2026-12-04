@@ -169,6 +169,22 @@ void Corpse::StartAdvancedLoot(Client *killer)
 
 	Raid  *raid  = killer->IsRaidGrouped() ? killer->GetRaid() : nullptr;
 	Group *group = !raid && killer->IsGrouped() ? killer->GetGroup() : nullptr;
+
+	// a player grouped only with mercs or bots loots alone: ToB shows only Personal loot for that group
+	if (group) {
+		int players = 0;
+		for (int i = 0; i < MAX_GROUP_MEMBERS; ++i) {
+			const Mob *member = group->members[i];
+			if (group->membername[i][0] && !(member && (member->IsMerc() || member->IsBot()))) {
+				++players;
+			}
+		}
+
+		if (players <= 1) {
+			group = nullptr;
+		}
+	}
+
 	if (raid) {
 		// shared loot only when every raid member in the zone can use it and the leader (master looter) is here
 		Client *master_looter = raid->GetAdvancedLootMasterLooter();
