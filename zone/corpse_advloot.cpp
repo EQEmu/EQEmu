@@ -715,7 +715,7 @@ void Corpse::AdvancedLeaveItem(Client *c, uint32 item_id)
 	LootItem *item_data = FindAdvancedLootItem(item_id, c->CharacterID());
 	if (!item_data) {
 		if (GetAdvancedLootMasterLooter() == c && FindAdvancedLootItem(item_id, 0)) {
-			AdvancedGiveItem(c, 0, item_id, 1, true, c->GetCleanName());
+			AdvancedGiveItem(c, 0, item_id, true, c->GetCleanName());
 		}
 		return;
 	}
@@ -726,7 +726,7 @@ void Corpse::AdvancedLeaveItem(Client *c, uint32 item_id)
 	CheckAdvancedLootDone();
 }
 
-void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, uint16 quantity, bool leave, const std::string &to_name)
+void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, bool leave, const std::string &to_name)
 {
 	Client *master_looter = GetAdvancedLootMasterLooter();
 	if (!master_looter || master_looter != c) {
@@ -762,7 +762,7 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 		const std::string message = fmt::format(
 			"--{} left {} {} on {}.--",
 			c->GetCleanName(),
-			std::max<uint16>(1, quantity),
+			std::max<uint16>(1, item_data->charges),
 			data ? data->Name : "an item",
 			GetCleanName()
 		);
@@ -781,7 +781,7 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 		echo.transaction_id = ask_id;
 		echo.corpse_id      = GetID();
 		echo.item_id        = item_id;
-		echo.quantity       = std::max<uint16>(1, quantity);
+		echo.quantity       = std::max<uint16>(1, item_data->charges);
 		echo.leave          = 1;
 		strn0cpy(echo.player_name, c->GetCleanName(), sizeof(echo.player_name));
 		auto outapp = MakeAdvLootPacket(OP_AdvLoot, echo);
@@ -819,7 +819,7 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 	notice.transaction_id = ask_id;
 	notice.corpse_id      = GetID();
 	notice.item_id        = item_id;
-	notice.quantity       = std::max<uint16>(1, quantity);
+	notice.quantity       = std::max<uint16>(1, item_data->charges);
 	notice.leave          = 0;
 	strn0cpy(notice.player_name, target->GetCleanName(), sizeof(notice.player_name));
 
@@ -873,6 +873,12 @@ void Corpse::AdvancedAsk(Client *c, uint32 transaction_id, uint32 item_id, uint3
 {
 	Client *master_looter = GetAdvancedLootMasterLooter();
 	if (!master_looter || master_looter != c || !transaction_id) {
+		return;
+	}
+
+	if (!IsAdvancedLootPresent(c) || (m_is_locked && c->Admin() < AccountStatus::GMAdmin)) {
+		c->Message(Chat::Red, "You cannot ask about items on this corpse right now.");
+		SendAdvLootClearPending(c, GetID(), item_id);
 		return;
 	}
 

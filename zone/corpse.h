@@ -257,7 +257,7 @@ public:
 	void AdvancedLootItemGone(Client *c, uint32 item_id, uint32 sequence);
 	void AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence);
 	void AdvancedLeaveItem(Client *c, uint32 item_id);
-	void AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, uint16 quantity, bool leave, const std::string &to_name);
+	void AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, bool leave, const std::string &to_name);
 	void AdvancedChoice(Client *c, uint32 transaction_id, uint32 item_id, uint32 choice);
 	void AdvancedAsk(Client *c, uint32 transaction_id, uint32 item_id, uint32 state);
 	void AdvancedSetState(Client *c, uint32 transaction_id, uint32 state);

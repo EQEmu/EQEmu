@@ -2051,7 +2051,6 @@ void Client::Handle_OP_AdvLoot(const EQApplicationPacket *app)
 					this,
 					request->transaction_id,
 					request->item_id,
-					static_cast<uint16>(request->quantity),
 					request->leave != 0,
 					request->player_name
 				);
@@ -7809,7 +7808,7 @@ void Client::Handle_OP_GroupRoles(const EQApplicationPacket *app)
 			g->UnDelegatePuller(grs->Name1, grs->Toggle);
 		break;
 	}
-	case GroupRoleMasterLooter: // (TOB+ Advanced Loot): only the leader hands it out; unset goes back to the leader
+	case GroupRoleMasterLooter: // TOB+ Advanced Loot: only the leader hands it out; unset goes back to the leader
 	{
 		if (!g->IsLeader(this) || ClientVersion() < EQ::versions::ClientVersion::TOB) {
 			break;
