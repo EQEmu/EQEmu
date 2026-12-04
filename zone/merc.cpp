@@ -5373,8 +5373,10 @@ void Merc::Zone() {
 	Depop();
 }
 
+// start_spawn_timer is unused: mercs don't respawn from a spawn point
 void Merc::Depop(bool start_spawn_timer) {
 
+	// Merc::p_depop, not NPC::p_depop: NPC::Death sets the NPC one before this runs
 	if (p_depop) {
 		return;
 	}
