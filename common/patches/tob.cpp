@@ -5042,7 +5042,10 @@ namespace TOB
 		switch (subtype) {
 		case AdvLootClearPending: {
 			auto b = TOBAdvLootBody<AdvLootClearPending_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt32(b->corpse_id);
 			buf.WriteUInt64(b->item_id);
@@ -5051,7 +5054,10 @@ namespace TOB
 		}
 		case AdvLootCoin: {
 			auto b = TOBAdvLootBody<AdvLootCoin_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt8(b->split);
 			buf.WriteUInt64(b->copper);
@@ -5061,7 +5067,10 @@ namespace TOB
 		}
 		case AdvLootLootResult: {
 			auto b = TOBAdvLootBody<AdvLootResult_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt16(b->result);
 			buf.WriteUInt32(TOB_ADVLOOT_RESULT_ENTRY_COUNT);
@@ -5071,7 +5080,10 @@ namespace TOB
 		}
 		case AdvLootGive: {
 			auto b = TOBAdvLootBody<AdvLootGiveNotice_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt32(b->transaction_id);
 			buf.WriteUInt32(b->corpse_id);
@@ -5083,7 +5095,10 @@ namespace TOB
 		}
 		case AdvLootAsk: {
 			auto b = TOBAdvLootBody<AdvLootAskNotice_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt32(b->transaction_id);
 			buf.WriteUInt64(b->item_id);
@@ -5097,7 +5112,10 @@ namespace TOB
 		}
 		case AdvLootState: {
 			auto b = TOBAdvLootBody<AdvLootStateNotice_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt32(b->transaction_id);
 			buf.WriteUInt32(b->time_left);
@@ -5106,7 +5124,10 @@ namespace TOB
 			break;
 		}
 		case AdvLootRollResult: {
-			if (in->size < sizeof(AdvLootRollResult_Struct)) { valid = false; break; }
+			if (in->size < sizeof(AdvLootRollResult_Struct)) {
+				valid = false;
+				break;
+			}
 			auto b = reinterpret_cast<const AdvLootRollResult_Struct *>(in->pBuffer);
 			if (in->size != sizeof(AdvLootRollResult_Struct) + uint64(b->roller_count) * sizeof(AdvLootRoller_Struct)) {
 				valid = false;
@@ -5126,7 +5147,10 @@ namespace TOB
 		}
 		case AdvLootSync: {
 			auto b = TOBAdvLootBody<AdvLootSyncReply_Struct>(in);
-			if (!b) { valid = false; break; }
+			if (!b) {
+				valid = false;
+				break;
+			}
 			// no corpses, no transactions, no choices; the corpses follow one by one
 			buf.WriteUInt16(b->subtype);
 			buf.WriteUInt32(0);
