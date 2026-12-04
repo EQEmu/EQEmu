@@ -613,10 +613,11 @@ int Client::GroupLeadershipAAHealthEnhancement()
 	Group *g = GetGroup();
 
 	int rank = 0;
-	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize))
+	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize)) {
 		rank = g->GetLeadershipAA(groupAAHealthEnhancement);
-	else if (!g)
+	} else if (!g) {
 		rank = GetSoloLeadershipAA(groupAAHealthEnhancement);
+	}
 
 	switch(rank)
 	{
@@ -678,10 +679,11 @@ int Client::GroupLeadershipAAManaEnhancement()
 	Group *g = GetGroup();
 
 	int rank = 0;
-	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize))
+	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize)) {
 		rank = g->GetLeadershipAA(groupAAManaEnhancement);
-	else if (!g)
+	} else if (!g) {
 		rank = GetSoloLeadershipAA(groupAAManaEnhancement);
+	}
 
 	switch(rank)
 	{
@@ -743,10 +745,11 @@ int Client::GroupLeadershipAAHealthRegeneration()
 	Group *g = GetGroup();
 
 	int rank = 0;
-	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize))
+	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize)) {
 		rank = g->GetLeadershipAA(groupAAHealthRegeneration);
-	else if (!g)
+	} else if (!g) {
 		rank = GetSoloLeadershipAA(groupAAHealthRegeneration);
+	}
 
 	switch(rank)
 	{
@@ -820,10 +823,11 @@ int Client::GroupLeadershipAAOffenseEnhancement()
 	Group *g = GetGroup();
 
 	int rank = 0;
-	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize))
+	if (g && g->GroupCount() >= RuleI(Character, LeadershipMinGroupSize)) {
 		rank = g->GetLeadershipAA(groupAAOffenseEnhancement);
-	else if (!g)
+	} else if (!g) {
 		rank = GetSoloLeadershipAA(groupAAOffenseEnhancement);
+	}
 
 	switch(rank)
 	{
@@ -846,19 +850,22 @@ int Client::GroupLeadershipAAOffenseEnhancement()
 // Leadership gated /inspectbuffs on the current target; only_mine is honoured by clients that can show it
 void Client::InspectTargetBuffs(bool only_mine)
 {
-	Mob *Target = GetTarget();
+	Mob *target = GetTarget();
 
-	if (!Target || !Target->IsClient())
+	if (!target || !target->IsClient()) {
 		return;
+	}
 
 	if (IsRaidGrouped()) {
 		Raid *raid = GetRaid();
-		if (!raid)
+		if (!raid) {
 			return;
+		}
 		uint32 group_id = raid->GetGroup(this);
-		if (group_id >= MAX_RAID_GROUPS || raid->GroupCount(group_id) < RuleI(Character, LeadershipMinGroupSize))
+		if (group_id >= MAX_RAID_GROUPS || raid->GroupCount(group_id) < RuleI(Character, LeadershipMinGroupSize)) {
 			return;
-		Target->CastToClient()->InspectBuffs(this, raid->GetLeadershipAA(groupAAInspectBuffs, group_id), only_mine);
+		}
+		target->CastToClient()->InspectBuffs(this, raid->GetLeadershipAA(groupAAInspectBuffs, group_id), only_mine);
 		return;
 	}
 
@@ -866,15 +873,16 @@ void Client::InspectTargetBuffs(bool only_mine)
 
 	if (!g) {
 		if (const int rank = GetSoloLeadershipAA(groupAAInspectBuffs)) {
-			Target->CastToClient()->InspectBuffs(this, rank, only_mine);
+			target->CastToClient()->InspectBuffs(this, rank, only_mine);
 		}
 		return;
 	}
 
-	if (g->GroupCount() < RuleI(Character, LeadershipMinGroupSize))
+	if (g->GroupCount() < RuleI(Character, LeadershipMinGroupSize)) {
 		return;
+	}
 
-	Target->CastToClient()->InspectBuffs(this, g->GetLeadershipAA(groupAAInspectBuffs), only_mine);
+	target->CastToClient()->InspectBuffs(this, g->GetLeadershipAA(groupAAInspectBuffs), only_mine);
 }
 
 void Client::InspectBuffs(Client* Inspector, int Rank, bool only_mine)
@@ -886,8 +894,9 @@ void Client::InspectBuffs(Client* Inspector, int Rank, bool only_mine)
 
 	// TOB+ also shows the target, who cast each buff, and has the "mine" filter
 	const bool tob = Inspector->ClientVersion() >= EQ::versions::ClientVersion::TOB;
-	if (!tob)
+	if (!tob) {
 		only_mine = false;
+	}
 
 	auto outapp = new EQApplicationPacket(OP_InspectBuffs, tob ? sizeof(InspectBuffsDetailed_Struct) : sizeof(InspectBuffs_Struct));
 	InspectBuffs_Struct *ib = (InspectBuffs_Struct *)outapp->pBuffer;
@@ -902,11 +911,13 @@ void Client::InspectBuffs(Client* Inspector, int Rank, bool only_mine)
 	for (uint32 i = 0; i < buff_count && packet_index < BUFF_COUNT; i++) {
 		if (!IsValidSpell(buffs[i].spellid))
 			continue;
-		if (only_mine && buffs[i].casterid != Inspector->GetID())
+		if (only_mine && buffs[i].casterid != Inspector->GetID()) {
 			continue;
+		}
 		ib->spell_id[packet_index] = buffs[i].spellid;
-		if (ext)
+		if (ext) {
 			ext->caster_id[packet_index] = buffs[i].casterid;
+		}
 		if (Rank > 1)
 			ib->tics_remaining[packet_index] = spells[buffs[i].spellid].buff_duration_formula == DF_Permanent ? 0xFFFFFFFF : buffs[i].ticsremaining;
 		packet_index++;

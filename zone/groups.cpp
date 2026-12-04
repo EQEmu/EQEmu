@@ -2163,14 +2163,16 @@ void Group::UnDelegateMarkNPC(const char *OldNPCMarkerName)
 
 	strn0cpy(das->Name, OldNPCMarkerName, sizeof(das->Name));
 
-	for(uint32 i = 0; i < MAX_GROUP_MEMBERS; ++i)
-		if(members[i] && members[i]->IsClient()) {
+	for (uint32 i = 0; i < MAX_GROUP_MEMBERS; ++i) {
+		if (members[i] && members[i]->IsClient()) {
 			Client *c = members[i]->CastToClient();
-			if (c->ClientVersion() >= EQ::versions::ClientVersion::TOB)
+			if (c->ClientVersion() >= EQ::versions::ClientVersion::TOB) {
 				SendMarkNPCRole(c, OldNPCMarkerName, GetLeaderName(), 0);
-			else
+			} else {
 				c->QueuePacket(outapp);
+			}
 		}
+	}
 
 	safe_delete(outapp);
 

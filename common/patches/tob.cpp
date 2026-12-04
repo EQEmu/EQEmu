@@ -11856,8 +11856,9 @@ namespace TOB
 	{
 		// anything the server has no slot for maps past the end so server range checks reject it
 		const int invalid = EQ::spells::LONG_BUFFS + EQ::spells::SHORT_BUFFS + EQ::spells::DISC_BUFFS;
-		if (index < 0)
+		if (index < 0) {
 			return invalid;
+		}
 		// we're a disc
 		if (index >= spells::CLIENT_LONG_BUFFS + spells::CLIENT_SHORT_BUFFS) {
 			const int disc = index - spells::CLIENT_LONG_BUFFS - spells::CLIENT_SHORT_BUFFS;
@@ -12142,8 +12143,9 @@ bool BuffComponent::NeedsBuffDefinitionsOnRefresh() const { return true; }
 std::unique_ptr<EQApplicationPacket> BuffComponent::BuffRemovePrelude(Mob* mob, const Buffs_Struct& buff,
 	uint32_t slot) const
 {
-	if (buff.spellid <= 1 || slot >= mob->GetMaxTotalSlots())
+	if (buff.spellid <= 1 || slot >= mob->GetMaxTotalSlots()) {
 		return nullptr;
+	}
 
 	SerializeBuffer buffer;
 

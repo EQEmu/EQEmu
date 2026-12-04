@@ -915,12 +915,14 @@ void Client::CompleteConnect()
 		entity_list.SendFindableNPCList(this);
 
 	// TOB+ only asks for the zone connections the first time the Find window opens, so push them every zone
-	if (ClientVersion() >= EQ::versions::ClientVersion::TOB)
+	if (ClientVersion() >= EQ::versions::ClientVersion::TOB) {
 		SendFindZoneConnections();
+	}
 
 	// TOB+ login notice for items waiting in the Item Overflow window (not on every zone)
-	if (!ingame && IsItemOverflowEnabled() && m_inv.CursorSize() > 1)
+	if (!ingame && IsItemOverflowEnabled() && m_inv.CursorSize() > 1) {
 		MessageString(Chat::Yellow, ITEM_OVERFLOW_COUNT, std::to_string(m_inv.CursorSize() - 1).c_str());
+	}
 
 	if (IsInAGuild()) {
 		if (ingame) {
@@ -4871,10 +4873,11 @@ void Client::Handle_OP_ClearNPCMarks(const EQApplicationPacket *app)
 
 	Group *g = GetGroup();
 
-	if (g)
+	if (g) {
 		g->ClearAllNPCMarks();
-	else
+	} else {
 		ClearSoloNPCMarks(true);
+	}
 }
 
 void Client::Handle_OP_ClearSurname(const EQApplicationPacket *app)
@@ -6171,10 +6174,11 @@ void Client::Handle_OP_DoGroupLeadershipAbility(const EQApplicationPacket *app)
 		if (GetTarget())
 		{
 			Group* g = GetGroup();
-			if (g)
+			if (g) {
 				g->MarkNPC(GetTarget(), dglas->Parameter);
-			else if (!IsRaidGrouped() && RuleB(Character, SoloMarkNPC))
+			} else if (!IsRaidGrouped() && RuleB(Character, SoloMarkNPC)) {
 				SoloMarkNPC(GetTarget(), dglas->Parameter);
+			}
 		}
 		break;
 	}

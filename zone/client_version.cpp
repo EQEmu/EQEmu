@@ -104,9 +104,11 @@ void ClientPatch::SendFullBuffRefresh(Mob* sender, bool remove, bool ackreq, boo
 		// only needed on zone in, buffs added later already got a definition from SendSingleBuffChange
 		if (with_definitions && component && component->NeedsBuffDefinitionsOnRefresh()) {
 			Buffs_Struct* buffs = sender->GetBuffs();
-			for (int slot = 0; slot < sender->GetMaxTotalSlots(); ++slot)
-				if (IsValidSpell(buffs[slot].spellid))
+			for (int slot = 0; slot < sender->GetMaxTotalSlots(); ++slot) {
+				if (IsValidSpell(buffs[slot].spellid)) {
 					FastQueuePacket(c, &IBuff::BuffDefinition, component, sender, buffs[slot], slot, false);
+				}
+			}
 		}
 
 		FastQueuePacket(c, &IBuff::RefreshBuffs, component, OP_RefreshBuffs, sender, false, suspended, slots);
@@ -129,9 +131,10 @@ void ClientPatch::SendFullBuffRefresh(Mob* sender, bool remove, bool ackreq, boo
 		&IBuff::RefreshBuffs, GetClientComponent<IBuff>, OP_RefreshTargetBuffs, sender, false, suspended, slots);
 
 	// if we have remove set, this will clear  any target windows that shouldn't see the buffs
-	if (remove)
+	if (remove) {
 		QueueClientsByTarget(sender, ackreq, [](Client* c) { return !ShouldSendTargetBuffs(c); }, mutate)(
 			&IBuff::RefreshBuffs, GetClientComponent<IBuff>, OP_RefreshTargetBuffs, sender, true, suspended, slots);
+	}
 }
 
 void ClientPatch::SendSingleBuffChange(Mob* sender, const Buffs_Struct& buff, int slot, bool remove, bool ackreq) {
@@ -142,8 +145,9 @@ void ClientPatch::SendSingleBuffChange(Mob* sender, const Buffs_Struct& buff, in
 	if (sender->IsClient()) {
 		Client* c = sender->CastToClient();
 		IBuff* component = GetClientComponent<IBuff>(c);
-		if (remove)
+		if (remove) {
 			FastQueuePacket(c, &IBuff::BuffRemovePrelude, component, sender, buff, static_cast<uint32_t>(slot));
+		}
 		FastQueuePacket(c, &IBuff::BuffDefinition, component, sender, buff,  slot, remove);
 		FastQueuePacket(c, &IBuff::RefreshBuffs, component, OP_RefreshBuffs, sender, remove, suspended, slots);
 
