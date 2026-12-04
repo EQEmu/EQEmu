@@ -186,11 +186,11 @@ namespace TOB
 	};
 
 	static constexpr KeyRingClaim_Struct TOB_KEYRING_CLAIMS[] = {
-		{ EQ::invslot::KeyRingIllusion,       2008511 },
-		{ EQ::invslot::KeyRingFamiliar,       2010564 },
-		{ EQ::invslot::KeyRingHeroForge,      2011970 },
-		{ EQ::invslot::KeyRingTeleportation,  2016968 },
-		{ EQ::invslot::KeyRingActivatedItems, 2071519 },
+		{ EQ::invslot::KeyRingIllusion,       EQ::invslot::KEYRING_CLAIM_ILLUSION },
+		{ EQ::invslot::KeyRingFamiliar,       EQ::invslot::KEYRING_CLAIM_FAMILIAR },
+		{ EQ::invslot::KeyRingHeroForge,      EQ::invslot::KEYRING_CLAIM_HERO_FORGE },
+		{ EQ::invslot::KeyRingTeleportation,  EQ::invslot::KEYRING_CLAIM_TELEPORTATION },
+		{ EQ::invslot::KeyRingActivatedItems, EQ::invslot::KEYRING_CLAIM_ACTIVATED_ITEMS },
 	};
 
 	// claim value the client wants for a feature the character has (it only tests for above 0)

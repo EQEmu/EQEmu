@@ -226,6 +226,13 @@ namespace EQ
 		};
 		const int16 KEYRING_END       = KEYRING_BEGIN + KEYRING_COUNT * KEYRING_STRIDE - 1;
 
+		// store claim ids the client checks before a key ring takes an item (the mount ring needs none)
+		constexpr uint32 KEYRING_CLAIM_ILLUSION        = 2008511;
+		constexpr uint32 KEYRING_CLAIM_FAMILIAR        = 2010564;
+		constexpr uint32 KEYRING_CLAIM_HERO_FORGE      = 2011970;
+		constexpr uint32 KEYRING_CLAIM_TELEPORTATION   = 2016968;
+		constexpr uint32 KEYRING_CLAIM_ACTIVATED_ITEMS = 2071519;
+
 		// client array caps per ring (illusion 300, familiar 450, teleportation 250)
 		inline constexpr int16 KEYRING_CLIENT_SIZE[KEYRING_COUNT] = { 500, 300, 450, 500, 250, 500 };
 
