@@ -82,7 +82,7 @@ namespace EQ
 
 #define CLIENT_LD_TIMEOUT 30000 // length of time client stays in zone after LDing
 #define TARGETING_RANGE 200 // range for /assist and /target
-constexpr uint32 ADVLOOT_MASTER_LOOTER_REFRESH_MS = 1500; // wait for the roster packets before re-announcing the master looter
+constexpr uint32 ADVLOOT_MASTER_LOOTER_REFRESH_MS = 1500; // the group/raid roster packets are sent by several callers after AddMember/ChangeLeader returns; the client needs them first
 #define XTARGET_HARDCAP 20
 #define MAX_SPECIALIZED_SKILL 50
 

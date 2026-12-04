@@ -535,7 +535,7 @@ void Client::CompleteConnect()
 			const int unlock_seconds = RuleI(Character, AdvancedLootUnlockSeconds) > 0 ?
 				RuleI(Character, AdvancedLootUnlockSeconds) : RuleI(NPC, CorpseUnlockTimer) / 1000;
 
-			auto settings = new EQApplicationPacket(OP_AdvLootSettings, 12);
+			auto settings = new EQApplicationPacket(OP_AdvLootSettings, 3 * sizeof(uint32));
 			settings->WriteUInt32(std::max(1, RuleI(Character, AdvancedLootAskSeconds)));
 			settings->WriteUInt32(ADVLOOT_SETTINGS_UNKNOWN_SECONDS);
 			settings->WriteUInt32(std::max(0, unlock_seconds));
@@ -7809,7 +7809,7 @@ void Client::Handle_OP_GroupRoles(const EQApplicationPacket *app)
 			g->UnDelegatePuller(grs->Name1, grs->Toggle);
 		break;
 	}
-	case 5: // Master Looter (TOB+ Advanced Loot): only the leader hands it out; unset goes back to the leader
+	case GroupRoleMasterLooter: // (TOB+ Advanced Loot): only the leader hands it out; unset goes back to the leader
 	{
 		if (!g->IsLeader(this) || ClientVersion() < EQ::versions::ClientVersion::TOB) {
 			break;

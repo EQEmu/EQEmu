@@ -1163,7 +1163,7 @@ void Corpse::MakeLootRequestPackets(Client *c, const EQApplicationPacket *app)
 		}
 
 		if (IsAdvancedLootShared() || c->IsAdvancedLooting()) {
-			if (DistanceSquaredNoZ(c->GetPosition(), m_Position) <= 625) {
+			if (DistanceSquaredNoZ(c->GetPosition(), m_Position) <= ADVLOOT_RIGHT_CLICK_RANGE * ADVLOOT_RIGHT_CLICK_RANGE) {
 				MarkAdvancedLootPresent(c);
 			}
 

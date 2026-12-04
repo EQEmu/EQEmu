@@ -35,6 +35,9 @@ enum {
 	RoleLeader = 8
 };
 
+// OP_GroupRoles role number of the TOB+ Master Looter
+constexpr uint32 GroupRoleMasterLooter = 5;
+
 class GroupIDConsumer {
 public:
 	GroupIDConsumer() { id = 0; }

@@ -52,6 +52,9 @@ enum AdvLootResult : uint16 {
 // Second value of OP_AdvLootSettings; its purpose is not identified, the client is sent this fixed value.
 constexpr uint32 ADVLOOT_SETTINGS_UNKNOWN_SECONDS = 120;
 
+// how close a looter has to be to right-click a corpse and count as present
+constexpr float ADVLOOT_RIGHT_CLICK_RANGE = 25.0f;
+
 void SendAdvLootResult(Client *c, uint16 result, uint32 sequence);
 
 class Corpse : public Mob {
