@@ -1489,7 +1489,7 @@ namespace TOB
 			}
 
 			SerializeBuffer buffer;
-			buffer.WriteUInt32(0);
+			buffer.WriteUInt32(gu2->group_id ? gu2->group_id : structs::GROUP_ID_PLACEHOLDER);
 			buffer.WriteUInt32(member_count);
 			buffer.WriteString(gu2->leadersname);
 
@@ -4116,7 +4116,9 @@ namespace TOB
 	enum TOBDelegateType : uint32 {
 		EmuDelegateMainAssist = 3,
 		EmuDelegateMainMarker = 4,
+		EmuDelegateMasterLooter = 100, // Advanced Loot master looter
 		TOBDelegateMainAssist = 1, // eqstr 0x2242/0x2248
+		TOBDelegateMasterLooter = 0,
 		TOBDelegateMainMarker = 2, // eqstr 0x2243/0x2249
 	};
 
@@ -4125,13 +4127,15 @@ namespace TOB
 		switch (t) {
 			case EmuDelegateMainAssist: return TOBDelegateMainAssist;
 			case EmuDelegateMainMarker: return TOBDelegateMainMarker;
-			default: return TOB_INVALID_ID; // emu type 5 has no ToB case; ToB type 0 has no emu value
+			case EmuDelegateMasterLooter: return TOBDelegateMasterLooter;
+			default: return TOB_INVALID_ID; // emu type 5 has no ToB case; ToB has no other types
 		}
 	}
 
 	static inline uint32 TOBToServerDelegateType(uint32 t)
 	{
 		switch (t) {
+			case TOBDelegateMasterLooter: return EmuDelegateMasterLooter;
 			case TOBDelegateMainAssist: return EmuDelegateMainAssist;
 			case TOBDelegateMainMarker: return EmuDelegateMainMarker;
 			default: return TOB_INVALID_ID; // unknown to the server; Handle_OP_RaidDelegateAbility ignores it
@@ -4945,6 +4949,405 @@ namespace TOB
 
 
 	// ---- alt currency, group make leader/follow2, guild bank, adventure merchant ----
+
+	// Zone to client: AdvLootCorpseItems_Struct followed by item_count AdvLootCorpseItem_Struct (see
+	// Corpse::SendAdvancedLootItems). The item links arrive in server format and are converted here.
+	ENCODE(OP_AdvLootCorpseItems)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		if (in->size < sizeof(AdvLootCorpseItems_Struct)) {
+			LogNetcode("[{}] Malformed OP_AdvLootCorpseItems ({} bytes), dropped", __FUNCTION__, in->size);
+			delete in;
+			return;
+		}
+
+		auto header = reinterpret_cast<const AdvLootCorpseItems_Struct *>(in->pBuffer);
+		const uint64 expected_size = sizeof(AdvLootCorpseItems_Struct) + uint64(header->item_count) * sizeof(AdvLootCorpseItem_Struct);
+		if (in->size != expected_size) {
+			LogNetcode("[{}] Malformed OP_AdvLootCorpseItems ({} bytes for {} items), dropped", __FUNCTION__, in->size, header->item_count);
+			delete in;
+			return;
+		}
+
+		auto items = reinterpret_cast<const AdvLootCorpseItem_Struct *>(in->pBuffer + sizeof(AdvLootCorpseItems_Struct));
+
+		SerializeBuffer buf;
+		buf.WriteUInt8(header->present);
+		buf.WriteUInt8(header->shared);
+		buf.WriteUInt32(header->unlock_seconds);
+		buf.WriteUInt32(header->corpse_id);
+		buf.WriteUInt32(header->item_count);
+		buf.WriteString(std::string(header->corpse_name, strnlen(header->corpse_name, sizeof(header->corpse_name))));
+
+		for (uint32 i = 0; i < header->item_count; ++i) {
+			const AdvLootCorpseItem_Struct &item = items[i];
+
+			structs::AdvLootItemTrailer_Struct trailer{};
+			trailer.unknown004 = structs::ADVLOOT_TRAILER_UNKNOWN004;
+			trailer.unknown008 = structs::ADVLOOT_TRAILER_UNKNOWN008;
+
+			std::string link_out;
+			ServerToTOBConvertLinks(link_out, std::string(item.item_link, strnlen(item.item_link, sizeof(item.item_link))), false);
+
+			buf.WriteUInt64(item.item_id);
+			buf.WriteUInt32(item.icon);
+			buf.WriteUInt32(item.shared_quantity);
+			buf.WriteUInt32(item.stack_size);
+			buf.WriteUInt8(0);
+			buf.WriteUInt32(0);
+			buf.WriteUInt32(item.personal_quantity);
+			buf.WriteString(std::string(item.item_name, strnlen(item.item_name, sizeof(item.item_name))));
+			buf.WriteUInt32(trailer.unknown000);
+			buf.WriteUInt32(trailer.unknown004);
+			buf.WriteUInt32(trailer.unknown008);
+			buf.WriteUInt32(trailer.unknown012);
+			buf.WriteUInt32(trailer.unknown016);
+			buf.WriteLengthString(link_out);
+		}
+
+		auto outapp = new EQApplicationPacket(OP_AdvLootCorpseItems, std::move(buf));
+		delete in;
+		dest->FastQueuePacket(&outapp, ack_req);
+	}
+
+	// OP_AdvLoot and OP_AdvLootMasterLooter, zone to client. The zone sends one AdvLoot*_Struct per subtype
+	// (eq_packet_structs.h); the wire layouts are written here.
+	static constexpr uint32 TOB_ADVLOOT_RESULT_ENTRY_COUNT = 1; // entries in a loot result; the client expects one
+	static constexpr uint32 TOB_ADVLOOT_ASK_CORPSE_COUNT   = 1; // corpses listed in an ask; the server asks per corpse
+	static constexpr uint8  TOB_ADVLOOT_COIN_RECEIVED      = 1; // the coin message is shown to the player
+
+	// the body when the packet is exactly one T, otherwise nullptr
+	template <typename T>
+	static const T *TOBAdvLootBody(const EQApplicationPacket *in)
+	{
+		return in->size == sizeof(T) ? reinterpret_cast<const T *>(in->pBuffer) : nullptr;
+	}
+
+	static std::string TOBAdvLootName(const char *name, size_t field_size)
+	{
+		return std::string(name, strnlen(name, field_size));
+	}
+
+	ENCODE(OP_AdvLoot)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		SerializeBuffer buf;
+		bool valid = in->size >= sizeof(uint16);
+		const uint16 subtype = valid ? in->ReadUInt16(0) : 0;
+
+		switch (subtype) {
+		case AdvLootClearPending: {
+			auto b = TOBAdvLootBody<AdvLootClearPending_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->corpse_id);
+			buf.WriteUInt64(b->item_id);
+			buf.WriteUInt32(0);
+			break;
+		}
+		case AdvLootCoin: {
+			auto b = TOBAdvLootBody<AdvLootCoin_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt8(b->split);
+			buf.WriteUInt64(b->copper);
+			buf.WriteUInt8(TOB_ADVLOOT_COIN_RECEIVED);
+			buf.WriteUInt32(0); // no bonus suffix
+			break;
+		}
+		case AdvLootLootResult: {
+			auto b = TOBAdvLootBody<AdvLootResult_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt16(b->result);
+			buf.WriteUInt32(TOB_ADVLOOT_RESULT_ENTRY_COUNT);
+			buf.WriteUInt32(b->sequence);
+			buf.WriteUInt8(0);
+			break;
+		}
+		case AdvLootGive: {
+			auto b = TOBAdvLootBody<AdvLootGiveNotice_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt32(b->corpse_id);
+			buf.WriteUInt64(b->item_id);
+			buf.WriteUInt16(b->quantity);
+			buf.WriteUInt8(b->leave);
+			buf.WriteString(TOBAdvLootName(b->player_name, sizeof(b->player_name)));
+			break;
+		}
+		case AdvLootAsk: {
+			auto b = TOBAdvLootBody<AdvLootAskNotice_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt64(b->item_id);
+			buf.WriteUInt32(b->state);
+			buf.WriteUInt8(0);
+			buf.WriteUInt32(b->time_left);
+			buf.WriteUInt32(TOB_ADVLOOT_ASK_CORPSE_COUNT);
+			buf.WriteUInt32(b->corpse_id);
+			buf.WriteUInt32(b->quantity);
+			break;
+		}
+		case AdvLootState: {
+			auto b = TOBAdvLootBody<AdvLootStateNotice_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt32(b->time_left);
+			buf.WriteUInt32(b->state);
+			buf.WriteUInt8(0);
+			break;
+		}
+		case AdvLootRollResult: {
+			if (in->size < sizeof(AdvLootRollResult_Struct)) {
+				valid = false;
+				break;
+			}
+			auto b = reinterpret_cast<const AdvLootRollResult_Struct *>(in->pBuffer);
+			if (in->size != sizeof(AdvLootRollResult_Struct) + uint64(b->roller_count) * sizeof(AdvLootRoller_Struct)) {
+				valid = false;
+				break;
+			}
+			auto rollers = reinterpret_cast<const AdvLootRoller_Struct *>(in->pBuffer + sizeof(AdvLootRollResult_Struct));
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(b->transaction_id);
+			buf.WriteUInt32(b->best_choice);
+			buf.WriteUInt8(0);
+			buf.WriteUInt16(b->roller_count);
+			for (uint16 i = 0; i < b->roller_count; ++i) {
+				buf.WriteUInt16(rollers[i].roll);
+				buf.WriteString(TOBAdvLootName(rollers[i].name, sizeof(rollers[i].name)));
+			}
+			break;
+		}
+		case AdvLootSync: {
+			auto b = TOBAdvLootBody<AdvLootSyncReply_Struct>(in);
+			if (!b) {
+				valid = false;
+				break;
+			}
+			// no corpses, no transactions, no choices; the corpses follow one by one
+			buf.WriteUInt16(b->subtype);
+			buf.WriteUInt32(0);
+			buf.WriteString(TOBAdvLootName(b->master_looter_name, sizeof(b->master_looter_name)));
+			buf.WriteUInt32(0);
+			buf.WriteUInt8(0);
+			buf.WriteUInt8(0);
+			break;
+		}
+		default:
+			valid = false;
+			break;
+		}
+
+		if (!valid) {
+			LogNetcode("[{}] Malformed OP_AdvLoot subtype [{}] ({} bytes), dropped", __FUNCTION__, subtype, in->size);
+			delete in;
+			return;
+		}
+
+		auto outapp = new EQApplicationPacket(OP_AdvLoot, std::move(buf));
+		delete in;
+		dest->FastQueuePacket(&outapp, ack_req);
+	}
+
+	ENCODE(OP_AdvLootMasterLooter)
+	{
+		EQApplicationPacket *in = *p;
+		*p = nullptr;
+
+		auto b = TOBAdvLootBody<AdvLootMasterLooter_Struct>(in);
+		if (!b) {
+			LogNetcode("[{}] Malformed OP_AdvLootMasterLooter ({} bytes), dropped", __FUNCTION__, in->size);
+			delete in;
+			return;
+		}
+
+		SerializeBuffer buf;
+		buf.WriteUInt32(0);
+		buf.WriteString(TOBAdvLootName(b->name, sizeof(b->name)));
+
+		auto outapp = new EQApplicationPacket(OP_AdvLootMasterLooter, std::move(buf));
+		delete in;
+		dest->FastQueuePacket(&outapp, ack_req);
+	}
+
+	// Client to server: the layout depends on the subtype. A request too short for its subtype is invalidated;
+	// subtypes the server has no handler for are passed on with the fields zero.
+	DECODE(OP_AdvLoot)
+	{
+		DECODE_LENGTH_ATLEAST(structs::AdvLootSubtype_Struct);
+
+		const unsigned char *buf  = __packet->pBuffer;
+		const size_t         size = __packet->size;
+		const uint16 wire_subtype = reinterpret_cast<const structs::AdvLootSubtype_Struct *>(buf)->subtype;
+
+		AdvLootRequest_Struct request{};
+		bool valid = true;
+
+		switch (static_cast<structs::TOBAdvLootSubtype>(wire_subtype)) {
+		case structs::TOBAdvLootSubtype::Sync:
+			request.subtype = AdvLootSync;
+			break;
+		case structs::TOBAdvLootSubtype::Leave: {
+			valid = size >= sizeof(structs::AdvLootLeave_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootLeave_Struct *>(buf);
+				request.subtype   = AdvLootLeave;
+				request.item_id   = static_cast<uint32>(eq->item_id); // the client sends 64 bits; item ids fit in 32
+				request.corpse_id = eq->corpse_id;
+				request.quantity  = eq->quantity;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Loot: {
+			valid = size >= sizeof(structs::AdvLootLoot_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootLoot_Struct *>(buf);
+				request.subtype   = AdvLootLoot;
+				request.item_id   = static_cast<uint32>(eq->item_id);
+				request.corpse_id = eq->corpse_id;
+				request.quantity  = eq->quantity;
+				request.sequence  = eq->sequence;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Choice: {
+			valid = size >= sizeof(structs::AdvLootChoice_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootChoice_Struct *>(buf);
+				request.subtype        = AdvLootChoice;
+				request.transaction_id = eq->transaction_id;
+				request.corpse_id      = eq->corpse_id;
+				request.item_id        = static_cast<uint32>(eq->item_id);
+				request.choice         = eq->choice;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Ask: {
+			valid = size >= sizeof(structs::AdvLootAsk_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootAsk_Struct *>(buf);
+				request.subtype        = AdvLootAsk;
+				request.transaction_id = eq->transaction_id;
+				request.item_id        = static_cast<uint32>(eq->item_id);
+				request.state          = eq->state;
+				request.corpse_id      = eq->corpse_id;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Give: {
+			// the player name follows the fixed part
+			valid = size >= sizeof(structs::AdvLootGive_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootGive_Struct *>(buf);
+				request.subtype        = AdvLootGive;
+				request.transaction_id = eq->transaction_id;
+				request.corpse_id      = eq->corpse_id;
+				request.item_id        = static_cast<uint32>(eq->item_id);
+				request.quantity       = eq->quantity;
+				request.leave          = eq->leave != 0 ? 1 : 0;
+
+				std::string player_name;
+				__packet->SetReadPosition(sizeof(structs::AdvLootGive_Struct));
+				__packet->ReadString(player_name, TOB_NAME_MAX_CHARS);
+				valid = !__packet->ReadError(); // an unterminated name is malformed
+				strn0cpy(request.player_name, player_name.c_str(), sizeof(request.player_name));
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::State: {
+			valid = size >= sizeof(structs::AdvLootState_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootState_Struct *>(buf);
+				request.subtype        = AdvLootState;
+				request.transaction_id = eq->transaction_id;
+				request.state          = eq->state;
+			}
+			break;
+		}
+		case structs::TOBAdvLootSubtype::Roll: {
+			valid = size >= sizeof(structs::AdvLootRoll_Struct);
+			if (valid) {
+				auto eq = reinterpret_cast<const structs::AdvLootRoll_Struct *>(buf);
+				request.subtype        = AdvLootRoll;
+				request.transaction_id = eq->transaction_id;
+			}
+			break;
+		}
+		default:
+			request.subtype = wire_subtype;
+			break;
+		}
+
+		if (!valid) {
+			LogNetcode("TOB OP_AdvLoot subtype [{}] too short ([{}] bytes)", wire_subtype, size);
+			__packet->SetOpcode(OP_Unknown);
+			return;
+		}
+
+		delete[] __packet->pBuffer;
+		__packet->size    = sizeof(AdvLootRequest_Struct);
+		__packet->pBuffer = new unsigned char[__packet->size];
+		memcpy(__packet->pBuffer, &request, sizeof(request));
+	}
+
+	DECODE(OP_AdvLootMisc)
+	{
+		DECODE_LENGTH_ATLEAST(structs::AdvLootSubtype_Struct);
+
+		const unsigned char *buf  = __packet->pBuffer;
+		const size_t         size = __packet->size;
+		const uint16 wire_subtype = reinterpret_cast<const structs::AdvLootSubtype_Struct *>(buf)->subtype;
+
+		AdvLootMisc_Struct request{};
+
+		if (wire_subtype == static_cast<uint16>(structs::TOBAdvLootMiscSubtype::FreeGrab)) {
+			if (size < sizeof(structs::AdvLootMiscFreeGrab_Struct)) {
+				LogNetcode("TOB OP_AdvLootMisc free grab too short ([{}] bytes)", size);
+				__packet->SetOpcode(OP_Unknown);
+				return;
+			}
+
+			auto eq = reinterpret_cast<const structs::AdvLootMiscFreeGrab_Struct *>(buf);
+			request.subtype        = AdvLootMiscFreeGrab;
+			request.transaction_id = eq->transaction_id;
+			request.corpse_id      = eq->corpse_id;
+		}
+		else {
+			request.subtype = wire_subtype; // no handler on the server
+		}
+
+		delete[] __packet->pBuffer;
+		__packet->size    = sizeof(AdvLootMisc_Struct);
+		__packet->pBuffer = new unsigned char[__packet->size];
+		memcpy(__packet->pBuffer, &request, sizeof(request));
+	}
 
 	ENCODE(OP_AltCurrency)
 	{
@@ -10191,6 +10594,8 @@ namespace TOB
 			return structs::TOBAppearance::Pet;
 		case AppearanceType::Summoned:
 			return structs::TOBAppearance::Summoned;
+		case AppearanceType::Split:
+			return structs::TOBAppearance::Split;
 		case AppearanceType::SetType:
 			return structs::TOBAppearance::NPCName;
 		case AppearanceType::CancelSneakHide:
@@ -10215,6 +10620,10 @@ namespace TOB
 			return structs::TOBAppearance::GuildShow;
 		case AppearanceType::OfflineMode:
 			return structs::TOBAppearance::OfflineMode;
+		case AppearanceType::AdvancedLooting:
+			return structs::TOBAppearance::AdvancedLooting;
+		case AppearanceType::MasterLooterCandidate:
+			return structs::TOBAppearance::MasterLooterCandidate;
 		default:
 			return structs::TOBAppearance::None;
 		}
@@ -10257,6 +10666,8 @@ namespace TOB
 			return AppearanceType::Pet;
 		case structs::TOBAppearance::Summoned:
 			return AppearanceType::Summoned;
+		case structs::TOBAppearance::Split:
+			return AppearanceType::Split;
 		case structs::TOBAppearance::SetType:
 			return AppearanceType::NPCName;
 		case structs::TOBAppearance::CancelSneakHide:
@@ -10281,6 +10692,10 @@ namespace TOB
 			return AppearanceType::GuildShow;
 		case structs::TOBAppearance::OfflineMode:
 			return AppearanceType::OfflineMode;
+		case structs::TOBAppearance::AdvancedLooting:
+			return AppearanceType::AdvancedLooting;
+		case structs::TOBAppearance::MasterLooterCandidate:
+			return AppearanceType::MasterLooterCandidate;
 		default:
 			return AppearanceType::Die;
 		}
