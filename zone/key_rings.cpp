@@ -83,9 +83,10 @@ bool Client::CanAddToKeyRing(int ring, const EQ::ItemInstance *inst)
 		case EQ::invslot::KeyRingFamiliar:
 			return item->ItemType == EQ::item::ItemTypeFamiliar || clicks(SpellEffect::Familiar);
 		case EQ::invslot::KeyRingHeroForge:
-			// the client also takes ornament augments flagged as Hero's Forge; the model is the closest server field
+			// the client also takes augments of the Special Ornamentation type (aug type 21)
 			return item->ItemType == EQ::item::ItemTypeHeroForgeOrnament ||
-				(item->ItemType == EQ::item::ItemTypeAugmentation && item->HerosForgeModel > 0);
+				(item->ItemType == EQ::item::ItemTypeAugmentation &&
+				 (item->AugType & EQ::item::bit_AugTypeSpecialOrnamentation) != 0);
 		case EQ::invslot::KeyRingTeleportation:
 			return item->ItemType == EQ::item::ItemTypeTeleportation;
 		case EQ::invslot::KeyRingActivatedItems:
@@ -134,8 +135,17 @@ bool Client::AddToKeyRing(int16 src_slot_id, int16 ring_slot_id)
 {
 	const int ring = EQ::invslot::KeyRingFromSlot(ring_slot_id);
 
-	// put the item back where the client took it from
-	auto refuse = [this, src_slot_id]() {
+	// put the item back where the client took it from. The client sends the ring row it put the item on (its
+	// next index) and shows it there already, so that row is cleared again
+	auto refuse = [this, src_slot_id, ring_slot_id]() {
+		if (EQ::invslot::IsKeyRingSlot(ring_slot_id)) {
+			if (const auto ring_inst = m_inv[ring_slot_id]) {
+				SendItemPacket(ring_slot_id, ring_inst, ItemPacketCharInventory);
+			} else {
+				DeleteItemInInventory(ring_slot_id, 0, true, false);
+			}
+		}
+
 		if (src_slot_id == EQ::invslot::slotCursor) {
 			if (const auto inst = m_inv.GetCursorItem()) {
 				SendItemPacket(EQ::invslot::slotCursor, inst, ItemPacketLimbo);
