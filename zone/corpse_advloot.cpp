@@ -752,7 +752,7 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 		auto outapp = MakeAdvLootPacket(OP_AdvLoot, echo);
 
 		for (Client *r : GetAdvancedLootRecipients()) {
-			r->Message(Chat::Loot, message.c_str());
+			r->Message(Chat::Loot, "%s", message.c_str());
 			r->QueuePacket(outapp);
 		}
 		safe_delete(outapp);
@@ -763,7 +763,7 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 
 	Client *target = entity_list.GetClientByName(to_name.c_str());
 	if (!target || !IsAdvancedLootFor(target)) {
-		c->Message(Chat::Loot, fmt::format("{} cannot receive loot from this corpse.", to_name).c_str());
+		c->Message(Chat::Loot, "%s cannot receive loot from this corpse.", to_name.c_str());
 		SendAdvLootClearPending(c, GetID(), item_id);
 		return;
 	}
@@ -797,7 +797,7 @@ void Corpse::AdvancedGiveItem(Client *c, uint32 transaction_id, uint32 item_id, 
 		target->GetCleanName()
 	);
 	for (Client *r : GetAdvancedLootRecipients()) {
-		r->Message(Chat::Loot, message.c_str());
+		r->Message(Chat::Loot, "%s", message.c_str());
 	}
 }
 
@@ -964,7 +964,7 @@ void Corpse::AdvancedFreeGrab(Client *c, uint32 transaction_id)
 		GetCleanName()
 	);
 	for (Client *r : GetAdvancedLootRecipients()) {
-		r->Message(Chat::Loot, message.c_str());
+		r->Message(Chat::Loot, "%s", message.c_str());
 	}
 }
 
@@ -1051,7 +1051,7 @@ void Corpse::ResolveAdvancedLootRoll(uint32 transaction_id)
 		const auto *data = database.GetItem(item_id);
 		const std::string message = fmt::format("Nobody chose to roll on {}.", data ? data->Name : "the item");
 		for (Client *r : GetAdvancedLootRecipients()) {
-			r->Message(Chat::Loot, message.c_str());
+			r->Message(Chat::Loot, "%s", message.c_str());
 		}
 
 		// keep the completed ask: the master looter can still Give, Roll or Leave it from the same row
@@ -1098,7 +1098,7 @@ void Corpse::ResolveAdvancedLootRoll(uint32 transaction_id)
 		best_choice == AdvLootChoiceNeed ? "need" : "greed"
 	);
 	for (Client *r : GetAdvancedLootRecipients()) {
-		r->Message(Chat::Loot, message.c_str());
+		r->Message(Chat::Loot, "%s", message.c_str());
 	}
 }
 

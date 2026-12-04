@@ -234,7 +234,7 @@ void Raid::DelegateAdvancedLootMasterLooter(Client *delegator, const char *deleg
 	}
 
 	if (!members[index].member) {
-		delegator->Message(Chat::Cyan, fmt::format("{} must be in this zone to become Raid Master Looter.", delegatee).c_str());
+		delegator->Message(Chat::Cyan, "%s must be in this zone to become Raid Master Looter.", delegatee);
 		return;
 	}
 
