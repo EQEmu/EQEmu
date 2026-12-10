@@ -115,6 +115,8 @@ void MapOpcodes()
 	ConnectedOpcodes[OP_AdventureMerchantSell] = &Client::Handle_OP_AdventureMerchantSell;
 	ConnectedOpcodes[OP_AdventureRequest] = &Client::Handle_OP_AdventureRequest;
 	ConnectedOpcodes[OP_AdventureStatsRequest] = &Client::Handle_OP_AdventureStatsRequest;
+	ConnectedOpcodes[OP_AdvLoot] = &Client::Handle_OP_AdvLoot;
+	ConnectedOpcodes[OP_AdvLootMisc] = &Client::Handle_OP_AdvLootMisc;
 	ConnectedOpcodes[OP_AggroMeterLockTarget] = &Client::Handle_OP_AggroMeterLockTarget;
 	ConnectedOpcodes[OP_AltCurrencyMerchantRequest] = &Client::Handle_OP_AltCurrencyMerchantRequest;
 	ConnectedOpcodes[OP_AltCurrencyPurchase] = &Client::Handle_OP_AltCurrencyPurchase;
@@ -519,6 +521,29 @@ int Client::HandlePacket(const EQApplicationPacket *app)
 // Finish client connecting state
 void Client::CompleteConnect()
 {
+	if (ClientVersion() >= EQ::versions::ClientVersion::TOB) {
+		// the default for a new TOB character is set before the player profile goes out (Handle_Connect_OP_ZoneEntry)
+		SetAdvancedLooting(GetBucket("advanced_looting") == "1");
+
+		// tell the client so its Loot Settings checkboxes match the server
+		SendAppearancePacket(AppearanceType::AdvancedLooting, IsAdvancedLooting() ? 1 : 0, false, false, this);
+		SendAppearancePacket(AppearanceType::Split, m_pp.autosplit ? 1 : 0, false, false, this);
+
+		// Advanced Loot timings: ask length (the client draws an ask's countdown against it), an unknown value, and
+		// the corpse reservation, all in seconds
+		if (RuleB(Character, EnableAdvancedLoot)) {
+			const int unlock_seconds = RuleI(Character, AdvancedLootUnlockSeconds) > 0 ?
+				RuleI(Character, AdvancedLootUnlockSeconds) : RuleI(NPC, CorpseUnlockTimer) / 1000;
+
+			auto settings = new EQApplicationPacket(OP_AdvLootSettings, 3 * sizeof(uint32));
+			settings->WriteUInt32(std::max(1, RuleI(Character, AdvancedLootAskSeconds)));
+			settings->WriteUInt32(ADVLOOT_SETTINGS_UNKNOWN_SECONDS);
+			settings->WriteUInt32(std::max(0, unlock_seconds));
+			QueuePacket(settings);
+			safe_delete(settings);
+		}
+	}
+
 	UpdateWho();
 	client_state = CLIENT_CONNECTED;
 	SendAllPackets();
@@ -1701,6 +1726,17 @@ void Client::Handle_Connect_OP_ZoneEntry(const EQApplicationPacket *app)
 	if ((m_pp.RestTimer > RuleI(Character, RestRegenTimeToActivate)) && (m_pp.RestTimer > RuleI(Character, RestRegenRaidTimeToActivate)))
 		m_pp.RestTimer = 0;
 
+	/* TOB characters start with Use Advanced Looting and Auto Split Coin on; after that the player's own Loot Settings
+	   choice wins. The client takes the Auto Split checkbox from the profile, so this has to happen before it is sent. */
+	if (
+		RuleB(Character, EnableAdvancedLoot) &&
+		ClientVersion() >= EQ::versions::ClientVersion::TOB &&
+		GetBucket("advanced_looting").empty()
+	) {
+		SetBucket("advanced_looting", "1");
+		m_pp.autosplit = 1;
+	}
+
 	SendMembership();
 	
 	outapp = new EQApplicationPacket(OP_PlayerProfile, sizeof(PlayerProfile_Struct));
@@ -1957,6 +1993,110 @@ void Client::Handle_OP_AcceptNewTask(const EQApplicationPacket *app)
 			task_state->AcceptNewTask(this, ant->task_id, ant->task_master_id, std::time(nullptr));
 		}
 		task_state->ClearLastOffers();
+	}
+}
+
+void Client::Handle_OP_AdvLoot(const EQApplicationPacket *app)
+{
+	if (app->size != sizeof(AdvLootRequest_Struct)) {
+		LogError("Wrong size: OP_AdvLoot, size=[{}], expected [{}]", app->size, sizeof(AdvLootRequest_Struct));
+		return;
+	}
+
+	const auto *request = reinterpret_cast<const AdvLootRequest_Struct *>(app->pBuffer);
+	LogLootDetail("[{}] OP_AdvLoot subtype [{}]", GetCleanName(), request->subtype);
+
+	switch (request->subtype) {
+		case AdvLootSync: {
+			Corpse::SendAdvancedLootSync(this);
+			break;
+		}
+		case AdvLootLeave: {
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedLeaveItem(this, request->item_id);
+			}
+			break;
+		}
+		case AdvLootLoot: {
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedLootItem(this, request->item_id, request->sequence);
+			}
+			else {
+				SendAdvLootResult(this, AdvLootResultRefused, request->sequence); // lets the window drop the request
+			}
+			break;
+		}
+		case AdvLootChoice: {
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedChoice(this, request->transaction_id, request->item_id, request->choice);
+			}
+			break;
+		}
+		case AdvLootAsk: {
+			// master looter
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedAsk(this, request->transaction_id, request->item_id, request->state);
+			}
+			break;
+		}
+		case AdvLootGive: {
+			// master looter; transaction_id is the row's ask id, 0 when it was never asked
+			Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+			if (corpse) {
+				corpse->AdvancedGiveItem(
+					this,
+					request->transaction_id,
+					request->item_id,
+					request->leave != 0,
+					request->player_name
+				);
+			}
+			break;
+		}
+		case AdvLootState: {
+			// master looter
+			Corpse *corpse = Corpse::FindAdvancedLootTransaction(request->transaction_id, this);
+			if (corpse) {
+				corpse->AdvancedSetState(this, request->transaction_id, request->state);
+			}
+			break;
+		}
+		case AdvLootRoll: {
+			// master looter, after the ask completed
+			Corpse *corpse = Corpse::FindAdvancedLootTransaction(request->transaction_id, this);
+			if (corpse) {
+				corpse->AdvancedRoll(this, request->transaction_id);
+			}
+			break;
+		}
+		default:
+			break;
+	}
+}
+
+void Client::Handle_OP_AdvLootMisc(const EQApplicationPacket *app)
+{
+	if (app->size != sizeof(AdvLootMisc_Struct)) {
+		LogError("Wrong size: OP_AdvLootMisc, size=[{}], expected [{}]", app->size, sizeof(AdvLootMisc_Struct));
+		return;
+	}
+
+	const auto *request = reinterpret_cast<const AdvLootMisc_Struct *>(app->pBuffer);
+	LogLootDetail("[{}] OP_AdvLootMisc subtype [{}]", GetCleanName(), request->subtype);
+
+	if (request->subtype == AdvLootMiscFreeGrab) {
+		Corpse *corpse = entity_list.GetCorpseByID(request->corpse_id);
+		if (!corpse || !corpse->HasAdvancedLootTransaction(request->transaction_id)) {
+			corpse = Corpse::FindAdvancedLootTransaction(request->transaction_id, nullptr, this);
+		}
+
+		if (corpse) {
+			corpse->AdvancedFreeGrab(this, request->transaction_id);
+		}
 	}
 }
 
@@ -7666,6 +7806,31 @@ void Client::Handle_OP_GroupRoles(const EQApplicationPacket *app)
 			g->DelegatePuller(grs->Name1, grs->Toggle);
 		else
 			g->UnDelegatePuller(grs->Name1, grs->Toggle);
+		break;
+	}
+	case GroupRoleMasterLooter: // TOB+ Advanced Loot: only the leader hands it out; unset goes back to the leader
+	{
+		if (!g->IsLeader(this) || ClientVersion() < EQ::versions::ClientVersion::TOB) {
+			break;
+		}
+
+		grs->Name1[sizeof(grs->Name1) - 1] = '\0';
+		if (grs->Toggle && !g->IsGroupMember(grs->Name1)) {
+			break;
+		}
+
+		g->SetAdvancedLootMasterLooter(grs->Toggle ? grs->Name1 : "");
+
+		auto outapp = new EQApplicationPacket(OP_GroupRoles, sizeof(GroupRole_Struct));
+		memcpy(outapp->pBuffer, grs, sizeof(GroupRole_Struct));
+		for (Mob *m : g->members) {
+			if (m && m->IsClient() && m->CastToClient()->ClientVersion() >= EQ::versions::ClientVersion::TOB) {
+				m->CastToClient()->QueuePacket(outapp);
+			}
+		}
+		safe_delete(outapp);
+
+		g->AnnounceAdvancedLootMasterLooter();
 		break;
 	}
 	default:
@@ -15133,6 +15298,16 @@ void Client::Handle_OP_SpawnAppearance(const EQApplicationPacket *app)
 			entity_list.QueueClients(this, app, true);
 		}
 	}
+	else if (sa->type == AppearanceType::AdvancedLooting) {
+		if (ClientVersion() >= EQ::versions::ClientVersion::TOB && IsAdvancedLooting() != (sa->parameter != 0)) {
+			SetAdvancedLooting(sa->parameter != 0);
+			SetBucket("advanced_looting", IsAdvancedLooting() ? "1" : "0");
+			LogLoot("[{}] Advanced Looting [{}]", GetCleanName(), IsAdvancedLooting() ? "on" : "off");
+		}
+	}
+	else if (sa->type == AppearanceType::MasterLooterCandidate) {
+		// TOB Loot Settings "Master Looter Candidate": nothing on the server uses it yet
+	}
 	else if (sa->type == AppearanceType::Split) {
 		m_pp.autosplit = (sa->parameter == 1);
 	}
@@ -17082,6 +17257,13 @@ void Client::Handle_OP_RaidDelegateAbility(const EQApplicationPacket *app)
 			auto r = GetRaid();
 			if (r) {
 				r->DelegateAbilityMark(this, das->Name);
+			}
+			break;
+		}
+		case RaidDelegateMasterLooter: {
+			auto r = GetRaid();
+			if (r) {
+				r->DelegateAdvancedLootMasterLooter(this, das->Name);
 			}
 			break;
 		}
