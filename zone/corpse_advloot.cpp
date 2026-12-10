@@ -636,6 +636,13 @@ void Corpse::AdvancedLootItem(Client *c, uint32 item_id, uint32 sequence)
 		return;
 	}
 
+	// an item that finds no room goes to the cursor, so keep the cursor check classic looting has
+	if (RuleB(Character, CheckCursorEmptyWhenLooting) && !c->GetInv().CursorEmpty()) {
+		c->Message(Chat::Red, "You may not loot an item while you have an item on your cursor.");
+		RefuseAdvLootRequest(c, GetID(), item_id, sequence);
+		return;
+	}
+
 	LootItem *item_data = FindAdvancedLootItem(item_id, c->CharacterID());
 	const auto *item    = item_data ? database.GetItem(item_data->item_id) : nullptr;
 	if (!item) {
