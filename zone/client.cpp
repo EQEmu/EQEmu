@@ -8203,7 +8203,15 @@ FACTION_VALUE Client::GetFactionLevel(uint32 char_id, uint32 npc_id, uint32 p_ra
 		return FACTION_INDIFFERENTLY;
 	if (tnpc && tnpc->GetOwnerID() != 0) // pets con amiably to owner and indiff to rest
 	{
-		if (char_id == tnpc->GetOwner()->CastToClient()->CharacterID())
+		// The owner may be a bot (a bot's pet, or an NPC a bot charmed) or gone: only a client has a CharacterID,
+		// and a bot's pet cons amiably to the bot's owner.
+		Mob* owner = tnpc->GetOwner();
+		uint32 owner_char_id = 0;
+		if (owner && owner->IsClient())
+			owner_char_id = owner->CastToClient()->CharacterID();
+		else if (owner && owner->IsBot())
+			owner_char_id = owner->CastToBot()->GetBotOwnerCharacterID();
+		if (owner_char_id && char_id == owner_char_id)
 			return FACTION_AMIABLY;
 		else
 			return FACTION_INDIFFERENTLY;
