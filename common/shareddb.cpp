@@ -142,8 +142,9 @@ SharedDatabase::MailKeys SharedDatabase::GetMailKey(uint32 character_id)
 		return MailKeys{ };
 	}
 
+	// the key is empty until world sets it at character select; substr(8) would throw
 	return MailKeys{
-		.mail_key = e.mailkey.substr(8),
+		.mail_key = e.mailkey.size() >= 8 ? e.mailkey.substr(8) : std::string(),
 		.mail_key_full = e.mailkey
 	};
 }
