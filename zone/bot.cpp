@@ -9842,12 +9842,24 @@ bool Bot::CastChecks(uint16 spell_id, Mob* tar, uint16 spell_type, bool precheck
 		return false;
 	}
 
+	// look for room in the buff window the spell goes into (long, song or disc); a refresh needs none
 	if (
 		IsBeneficialSpell(spell_id) &&
-		tar->BuffCount() >= tar->GetCurrentBuffSlots() &&
-		CalcBuffDuration(this, tar, spell_id) != 0
+		CalcBuffDuration(this, tar, spell_id) != 0 &&
+		!tar->FindBuff(spell_id)
 	) {
-		return false;
+		const bool disc = IsDisciplineBuff(spell_id);
+		const bool song = spells[spell_id].short_buff_box;
+		const uint32 first = tar->GetFirstBuffSlot(disc, song);
+		const uint32 last = std::min<uint32>(tar->GetLastBuffSlot(disc, song), tar->GetMaxTotalSlots());
+		bool room = false;
+		for (uint32 slot = first; slot < last && !room; ++slot) {
+			room = !IsValidSpell(tar->GetBuffs()[slot].spellid);
+		}
+		if (!room) {
+			LogBotSpellChecksDetail("{} says, 'Cancelling cast of {} on {}: no free slot in its buff window.'", GetCleanName(), GetSpellName(spell_id), tar->GetCleanName());
+			return false;
+		}
 	}
 
 	if (
