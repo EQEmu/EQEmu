@@ -70,6 +70,21 @@ void Client::Handle_OP_ZoneChange(const EQApplicationPacket *app) {
 
 	WorldContentService::Instance()->HandleZoneRoutingMiddleware(zc);
 
+	// the client is zoning somewhere other than a pending solicited zone change (e.g. through a zone line):
+	// drop the pending one so its coordinates aren't used in the wrong zone
+	if (zone_mode == ZoneSolicited && zc->zoneID != 0 && zonesummon_id != 0 && zc->zoneID != zonesummon_id) {
+		LogZoning(
+			"Client [{}] zoning to [{}]: dropping the pending zone change to [{}] it didn't make",
+			GetCleanName(),
+			ZoneName(zc->zoneID) ? ZoneName(zc->zoneID) : "Unknown",
+			ZoneName(zonesummon_id) ? ZoneName(zonesummon_id) : "Unknown"
+		);
+		zone_mode                     = ZoneUnsolicited;
+		m_ZoneSummonLocation          = glm::vec4();
+		zonesummon_id                 = 0;
+		zonesummon_ignorerestrictions = 0;
+	}
+
 	uint16 target_zone_id = 0;
 	auto target_instance_id = zc->instanceID;
 	ZonePoint* zone_point = nullptr;
