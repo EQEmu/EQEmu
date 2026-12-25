@@ -517,7 +517,21 @@ void Doors::HandleClick(Client *sender, uint8 trigger)
 
 	safe_delete(outapp);
 
-	if ((GetTriggerDoorID() != 0) && (GetTriggerType() == 1)) {
+	// the other leaf of a double door (two doors that trigger each other) opens with this one: it is opened if shut,
+	// or its close timer restarted if open, but never toggled shut. Toggling let the leaves fall out of step for good.
+	Doors *pair = GetTriggerDoorID() != 0 ? entity_list.FindDoor(GetTriggerDoorID()) : nullptr;
+	if (pair && (pair == this || pair->GetTriggerDoorID() != GetDoorID() || pair->HasDestinationZone())) {
+		pair = nullptr;
+	}
+	if (pair) {
+		if (!pair->IsDoorOpen()) {
+			pair->HandleClick(sender, GetTriggerType() == 1 ? 1 : 0); // it finds this leaf open, so nothing echoes back
+		}
+		else if (!pair->m_disable_timer) {
+			pair->m_close_timer.Start();
+		}
+	}
+	else if ((GetTriggerDoorID() != 0) && (GetTriggerType() == 1)) {
 		Doors *trigger_door_entity = entity_list.FindDoor(GetTriggerDoorID());
 		if (trigger_door_entity && !trigger_door_entity->triggered) {
 			triggered = true;
