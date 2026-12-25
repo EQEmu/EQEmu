@@ -16534,7 +16534,10 @@ void Client::Handle_OP_TargetCommand(const EQApplicationPacket *app)
 	bool can_target=false;
 	Mob *nt = entity_list.GetMob(ct->new_target);
 
-	if (nt) {
+	if (nt == this) {
+		can_target = true; // a client can always target itself, even while invisible
+	}
+	else if (nt) {
 		if (GetGM() || (!nt->IsInvisible(this) && (DistanceSquared(m_Position, nt->GetPosition()) <= TARGETING_RANGE*TARGETING_RANGE))) {
 			if (nt->GetBodyType() == BodyType::NoTarget2 ||
 				nt->GetBodyType() == BodyType::Special ||
