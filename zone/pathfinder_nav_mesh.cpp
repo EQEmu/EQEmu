@@ -15,7 +15,14 @@
 	You should have received a copy of the GNU General Public License
 	along with this program. If not, see <http://www.gnu.org/licenses/>.
 */
+// dtNavMesh::connectExtOffMeshLinks is private; ConnectFarOffMeshLinks below needs it. The class layout is unchanged,
+// only this translation unit sees the member as public.
+#define private public
+#include "recastnavigation/DetourNavMesh.h"
+#undef private
 #include "pathfinder_nav_mesh.h"
+#include <set>
+#include <tuple>
 
 #include "common/compression.h"
 #include "zone/client.h"
@@ -400,6 +407,41 @@ void PathfinderNavmesh::Clear()
 	}
 }
 
+// Detour connects an off-mesh link's far end only when it lies in the link's own tile or a neighbouring one, so a
+// longer link (e.g. a teleport pad across a city) leads nowhere. Connect each such link to the tiles its far end
+// lies in, using Detour's own routine. Returns the number of long links found.
+static int ConnectFarOffMeshLinks(dtNavMesh *mesh)
+{
+	std::set<std::tuple<const dtMeshTile *, const dtMeshTile *, int>> done;
+	int joined = 0;
+	for (int i = 0; i < mesh->getMaxTiles(); ++i) {
+		dtMeshTile *tile = const_cast<dtMeshTile *>(static_cast<const dtNavMesh *>(mesh)->getTile(i));
+		if (!tile || !tile->header) {
+			continue;
+		}
+		for (int k = 0; k < tile->header->offMeshConCount; ++k) {
+			const dtOffMeshConnection &con = tile->offMeshCons[k];
+			if (con.side == 0xff) {
+				continue; // ends in its own tile
+			}
+			int tx = 0, ty = 0;
+			mesh->calcTileLoc(&con.pos[3], &tx, &ty);
+			if (std::abs(tx - tile->header->x) <= 1 && std::abs(ty - tile->header->y) <= 1) {
+				continue; // a neighbouring tile: Detour already connected it
+			}
+			const dtMeshTile *ends[32];
+			const int n = mesh->getTilesAt(tx, ty, ends, 32);
+			for (int j = 0; j < n; ++j) {
+				if (done.insert({ends[j], tile, con.side}).second) {
+					mesh->connectExtOffMeshLinks(const_cast<dtMeshTile *>(ends[j]), tile, dtOppositeTile(con.side));
+				}
+			}
+			++joined;
+		}
+	}
+	return joined;
+}
+
 void PathfinderNavmesh::Load(const std::string &path)
 {
 	Clear();
@@ -491,7 +533,8 @@ void PathfinderNavmesh::Load(const std::string &path)
 			m_impl->nav_mesh->addTile(data, data_size, DT_TILE_FREE_DATA, tile_ref, 0);
 		}
 
-		LogInfo("Loaded Navmesh V[{}] file [{}]", version, path.c_str());
+		const int far_links = ConnectFarOffMeshLinks(m_impl->nav_mesh);
+		LogInfo("Loaded Navmesh V[{}] file [{}] ({} long off-mesh links joined at their far end)", version, path.c_str(), far_links);
 	}
 }
 
