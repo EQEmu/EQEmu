@@ -30,6 +30,36 @@
 
 extern Zone *zone;
 
+// The nearest polygon in the tall, narrow search box can be a floor far above or below the point, e.g. a platform
+// over a spawn point whose ground polygons start just outside the box. Then a polygon at the point's own level,
+// a little further out, is the floor meant; it is also tried when the narrow box finds nothing.
+static dtPolyRef FindNearestPolyAtLevel(
+	dtNavMeshQuery *query,
+	const dtQueryFilter &filter,
+	const glm::vec3 &at,
+	const glm::vec3 &ext
+)
+{
+	constexpr float LEVEL_DZ    = 25.0f;
+	constexpr float LEVEL_REACH = 40.0f;
+
+	dtPolyRef ref     = 0;
+	glm::vec3 nearest = at;
+	query->findNearestPoly(&at[0], &ext[0], &filter, &ref, &nearest[0]);
+	if (ref && std::fabs(nearest.y - at.y) <= LEVEL_DZ) {
+		return ref;
+	}
+
+	const glm::vec3 level_ext(LEVEL_REACH, LEVEL_DZ, LEVEL_REACH);
+	dtPolyRef       level_ref = 0;
+	glm::vec3       level_nearest = at;
+	if (dtStatusSucceed(query->findNearestPoly(&at[0], &level_ext[0], &filter, &level_ref, &level_nearest[0])) && level_ref) {
+		return level_ref;
+	}
+
+	return ref;
+}
+
 struct PathfinderNavmesh::Implementation
 {
 	dtNavMesh *nav_mesh;
@@ -82,8 +112,8 @@ IPathfinder::IPath PathfinderNavmesh::FindRoute(const glm::vec3 &start, const gl
 	dtPolyRef end_ref;
 	glm::vec3 ext(5.0f, 100.0f, 5.0f);
 
-	m_impl->query->findNearestPoly(&current_location[0], &ext[0], &filter, &start_ref, 0);
-	m_impl->query->findNearestPoly(&dest_location[0], &ext[0], &filter, &end_ref, 0);
+	start_ref = FindNearestPolyAtLevel(m_impl->query, filter, current_location, ext);
+	end_ref   = FindNearestPolyAtLevel(m_impl->query, filter, dest_location, ext);
 
 	if (!start_ref || !end_ref) {
 		return IPath();
@@ -181,8 +211,8 @@ IPathfinder::IPath PathfinderNavmesh::FindPath(const glm::vec3 &start, const glm
 	dtPolyRef end_ref;
 	glm::vec3 ext(10.0f, 200.0f, 10.0f);
 
-	m_impl->query->findNearestPoly(&current_location[0], &ext[0], &filter, &start_ref, 0);
-	m_impl->query->findNearestPoly(&dest_location[0], &ext[0], &filter, &end_ref, 0);
+	start_ref = FindNearestPolyAtLevel(m_impl->query, filter, current_location, ext);
+	end_ref   = FindNearestPolyAtLevel(m_impl->query, filter, dest_location, ext);
 
 	if (!start_ref || !end_ref) {
 		return IPath();
