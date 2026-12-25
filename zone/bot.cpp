@@ -9827,15 +9827,9 @@ bool Bot::CastChecks(uint16 spell_id, Mob* tar, uint16 spell_type, bool precheck
 		return false;
 	}
 
+	// only a spell with a duration takes a buff slot, so only those can be blocked by what is already on the target
 	if (
-		(
-			RequiresStackCheck(spell_type) ||
-			(
-				!RequiresStackCheck(spell_type) &&
-				CalcBuffDuration(this, tar, spell_id) != 0
-			)
-		)
-		&&
+		CalcBuffDuration(this, tar, spell_id) != 0 &&
 		tar->CanBuffStack(spell_id, GetLevel(), true) < 0
 	) {
 		LogBotSpellChecksDetail("{} says, 'Cancelling cast of {} on {} due to !CanBuffStack.'", GetCleanName(), GetSpellName(spell_id), tar->GetCleanName());
