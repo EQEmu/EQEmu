@@ -17,7 +17,69 @@
 */
 #include "zone/bot_command.h"
 
+static void bot_command_cast_on(Client* c, const Seperator* sep, Mob* explicit_target);
+
+// With Bots:CommandExplicitTarget, "targetid [Entity ID]" anywhere after the spell type names the spell's target, so the
+// commander keeps its own target. The pair is removed from the arguments and the rest is parsed as usual, with that spawn
+// in place of the commander's target; it must be one the commander could target (Client::CanTargetMob).
 void bot_command_cast(Client* c, const Seperator* sep)
+{
+	if (!RuleB(Bots, CommandExplicitTarget)) {
+		bot_command_cast_on(c, sep, nullptr);
+		return;
+	}
+
+	int target_arg = 0;
+	for (int i = 2; i < sep->GetMaxArgNum(); ++i) {
+		if (!strcasecmp(sep->arg[i], "targetid")) {
+			target_arg = i;
+			break;
+		}
+	}
+
+	if (!target_arg) {
+		bot_command_cast_on(c, sep, nullptr);
+		return;
+	}
+
+	const char* id_arg = sep->arg[target_arg + 1];
+	const uint32 id_value = Strings::IsNumber(id_arg) ? Strings::ToUnsignedInt(id_arg) : 0;
+	if (!id_value || id_value > UINT16_MAX) {
+		c->Message(Chat::Yellow, "targetid needs the entity ID of the spell's target, for example: ^cast spellid 13 targetid 1234 byname Bot.");
+		return;
+	}
+
+	const uint16 entity_id = static_cast<uint16>(id_value);
+	Mob* target = entity_list.GetMob(entity_id);
+	if (!target) {
+		c->Message(Chat::Yellow, fmt::format("There is no entity with ID {} in this zone.", entity_id).c_str());
+		return;
+	}
+
+	if (!c->CanTargetMob(target)) {
+		c->Message(Chat::Yellow, fmt::format("You cannot target [{}] (ID {}).", target->GetCleanName(), entity_id).c_str());
+		return;
+	}
+
+	std::string rest;
+	for (int i = 0; i <= sep->GetMaxArgNum() && sep->arg[i][0]; ++i) {
+		if (i == target_arg || i == target_arg + 1) {
+			continue;
+		}
+
+		const std::string a = sep->arg[i];
+		if (!rest.empty()) {
+			rest += ' ';
+		}
+
+		rest += a.find(' ') != std::string::npos ? fmt::format("\"{}\"", a) : a;
+	}
+
+	const Seperator stripped(rest.c_str(), ' ', sep->GetMaxArgNum(), 100, true);
+	bot_command_cast_on(c, &stripped, target);
+}
+
+static void bot_command_cast_on(Client* c, const Seperator* sep, Mob* explicit_target)
 {
 	if (helper_command_alias_fail(c, "bot_command_cast", sep->arg[0], "cast")) {
 		c->Message(Chat::White, "note: Commands bots to force cast a specific spell type, ignoring all settings (holds, delays, thresholds, etc).");
@@ -40,6 +102,17 @@ void bot_command_cast(Client* c, const Seperator* sep)
 				, sep->arg[0]
 			)
 		};
+
+		if (RuleB(Bots, CommandExplicitTarget)) {
+			p.notes.push_back(
+				fmt::format(
+					"- Add targetid [Entity ID] to cast on that spawn instead of your target, for example: {} {} targetid 1234",
+					sep->arg[0],
+					Bot::GetSpellTypeShortNameByID(BotSpellTypes::RegularHeal)
+				)
+			);
+		}
+
 		p.example_format =
 		{
 			fmt::format("{} [Type Shortname] [actionable, default: spawned]", sep->arg[0]),
@@ -348,7 +421,7 @@ void bot_command_cast(Client* c, const Seperator* sep)
 		}
 	}
 
-	Mob* tar = c->GetTarget();
+	Mob* tar = explicit_target ? explicit_target : c->GetTarget();
 
 	if (!tar) {
 		if ((!aa_type && !by_spell_id) && spell_type != BotSpellTypes::Escape && spell_type != BotSpellTypes::Pet) {
