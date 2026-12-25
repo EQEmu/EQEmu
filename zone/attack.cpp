@@ -2499,7 +2499,9 @@ bool NPC::Death(Mob* killer_mob, int64 damage, uint16 spell, EQ::skills::SkillTy
 
 	if (m_resumed_from_zone_suspend && !IsQueuedForCorpse()) {
 		LogInfo("NPC [{}] is resumed from zone suspend, cannot kill until zone resume is complete.", GetCleanName());
-		SetHP(0);
+		// left at 1 HP, not 0: an NPC's melee skips a target at 0 HP (NPC::Attack's !other->HasDied()), so a mob left at 0 HP
+		// could stay up for good, and whatever had it on its hate list stayed engaged with it
+		SetHP(1);
 		return false;
 	}
 
