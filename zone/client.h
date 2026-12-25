@@ -455,6 +455,8 @@ public:
 	bool CanIncreaseTradeskill(EQ::skills::SkillType tradeskill);
 	void ScribeRecipes(uint32_t item_id) const;
 
+	bool CanTargetMob(Mob* target);
+
 	bool GetRevoked() const { return revoked; }
 	void SetRevoked(bool rev) { revoked = rev; }
 	inline uint32 GetIP() const { return ip; }
