@@ -257,6 +257,12 @@ void Doors::HandleClick(Client *sender, uint8 trigger)
 		player_has_key = true;
 	}
 
+	// a key on the keyring opens the door whatever is on the cursor; below, any cursor item is taken for a lockpick
+	// and the keyring is only checked with an empty cursor
+	if (!player_has_key && required_key_item && !disable_add_to_key_ring && sender->KeyRingCheck(required_key_item)) {
+		player_has_key = true;
+	}
+
 	if (player_has_key) {
 		player_key = required_key_item;
 	}
