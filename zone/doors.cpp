@@ -491,7 +491,8 @@ void Doors::HandleClick(Client *sender, uint8 trigger)
 			m_close_timer.Start();
 		}
 
-		if (!HasDestinationZone()) {
+		// only teleport doors (open types 57 and 58) use their destination; other doors with one set still open
+		if (!HasDestinationZone() || !EQ::ValueWithin(m_open_type, 57, 58)) {
 			SetOpenState(true);
 		}
 	}
