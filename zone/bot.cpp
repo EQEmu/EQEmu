@@ -11372,8 +11372,10 @@ bool Bot::AttemptAACastSpell(Mob* tar, uint16 spell_id, AA::Rank* rank) {
 		if (IsBeneficialSpell(spell_id)) {
 			if (
 				(tar->IsNPC() && !tar->GetOwner()) ||
-				(tar->GetOwner() && tar->GetOwner()->IsOfClientBot() && !GetOwner()->IsInGroupOrRaid(tar->GetOwner())) ||
-				(tar->IsOfClientBot() && !GetOwner()->IsInGroupOrRaid(tar))
+				(!RuleB(Bots, BeneficialOutsideGroupOrRaid) && (
+					(tar->GetOwner() && tar->GetOwner()->IsOfClientBot() && !GetOwner()->IsInGroupOrRaid(tar->GetOwner())) ||
+					(tar->IsOfClientBot() && !GetOwner()->IsInGroupOrRaid(tar))
+				))
 			) {
 				GetBotOwner()->Message(Chat::Yellow, "[%s] is an invalid target. Only players or their pet in your group or raid are eligible targets.", tar->GetCleanName());
 
@@ -11480,8 +11482,10 @@ bool Bot::AttemptForcedCastSpell(Mob* tar, uint16 spell_id, bool is_disc) {
 	if (IsBeneficialSpell(spell_id)) {
 		bool invalid_beneficial_target =
 			(tar->IsNPC() && !tar->GetOwner()) ||
-			(tar->GetOwner() && tar->GetOwner()->IsOfClientBot() && !GetBotOwner()->IsInGroupOrRaid(tar->GetOwner())) ||
-			(tar->IsOfClientBot() && !GetBotOwner()->IsInGroupOrRaid(tar));
+			(!RuleB(Bots, BeneficialOutsideGroupOrRaid) && (
+				(tar->GetOwner() && tar->GetOwner()->IsOfClientBot() && !GetBotOwner()->IsInGroupOrRaid(tar->GetOwner())) ||
+				(tar->IsOfClientBot() && !GetBotOwner()->IsInGroupOrRaid(tar))
+			));
 
 		if (invalid_beneficial_target) {
 			GetBotOwner()->Message(
