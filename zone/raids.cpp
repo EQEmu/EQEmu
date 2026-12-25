@@ -624,6 +624,17 @@ void Raid::RaidGroupSay(const char *msg, Client *c, uint8 language, uint8 lang_s
 
 	worldserver.SendPacket(pack);
 	safe_delete(pack);
+
+	// ServerOP_RaidGroupSay skips the sender, so give the speaker the same language skill-up chance
+	// Group::GroupMessage gives it with Skills:SelfLanguageLearning
+	if (
+		RuleB(Skills, SelfLanguageLearning) &&
+		EQ::ValueWithin(language, Language::CommonTongue, Language::Unknown27) &&
+		c->GetLanguageSkill(language) < Language::MaxValue &&
+		c->GetLanguageSkill(language) <= lang_skill
+	) {
+		c->CheckLanguageSkillIncrease(language, lang_skill);
+	}
 }
 
 uint32 Raid::GetPlayerIndex(const char *name)
