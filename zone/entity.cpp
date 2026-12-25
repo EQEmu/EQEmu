@@ -2093,6 +2093,8 @@ int EntityList::RezzAllCorpsesByCharID(uint32 charid)
 			RezzExp += it->second->GetRezExp();
 			it->second->IsRezzed(true);
 			it->second->CompleteResurrection();
+			// Corpse::Save doesn't write is_rezzed; mark it as an accepted rez does
+			database.MarkCorpseAsResurrected(it->second->GetCorpseDBID());
 		}
 		++it;
 	}
